@@ -2,11 +2,115 @@
 
 #include "../utils.hpp"
 
+#include <algorithm>
 #include <cstring>
+#include <functional>
 #include <numeric>
 #include <sstream>
 
 namespace llaisys {
+
+namespace {
+size_t numel_from_shape(const std::vector<size_t> &shape) {
+    return std::accumulate(shape.begin(), shape.end(), size_t(1), std::multiplies<size_t>());
+}
+
+std::vector<ptrdiff_t> contiguous_strides(const std::vector<size_t> &shape) {
+    std::vector<ptrdiff_t> strides(shape.size());
+    ptrdiff_t stride = 1;
+    for (size_t i = shape.size(); i > 0; --i) {
+        strides[i - 1] = stride;
+        stride *= static_cast<ptrdiff_t>(shape[i - 1]);
+    }
+    return strides;
+}
+
+bool compute_view_strides(const std::vector<size_t> &old_shape,
+                          const std::vector<ptrdiff_t> &old_strides,
+                          const std::vector<size_t> &new_shape,
+                          std::vector<ptrdiff_t> &new_strides) {
+    size_t old_numel = numel_from_shape(old_shape);
+    size_t new_numel = numel_from_shape(new_shape);
+    if (old_numel != new_numel) {
+        return false;
+    }
+    if (old_numel == 0) {
+        new_strides = contiguous_strides(new_shape);
+        return true;
+    }
+
+    struct Block {
+        size_t size;
+        ptrdiff_t base_stride;
+    };
+
+    std::vector<Block> blocks; // inner -> outer
+    bool have_prev = false;
+    size_t prev_size = 1;
+    ptrdiff_t prev_stride = 1;
+    for (int i = static_cast<int>(old_shape.size()) - 1; i >= 0; --i) {
+        size_t dim = old_shape[i];
+        ptrdiff_t stride = old_strides[i];
+        if (dim == 1) {
+            continue;
+        }
+        if (stride <= 0) {
+            return false;
+        }
+        if (!have_prev) {
+            blocks.push_back({dim, stride});
+            have_prev = true;
+        } else {
+            if (stride == prev_stride * static_cast<ptrdiff_t>(prev_size)) {
+                blocks.back().size *= dim;
+            } else {
+                blocks.push_back({dim, stride});
+            }
+        }
+        prev_size = dim;
+        prev_stride = stride;
+    }
+
+    if (blocks.empty()) {
+        new_strides = contiguous_strides(new_shape);
+        return true;
+    }
+
+    new_strides.assign(new_shape.size(), 0);
+    size_t block_idx = 0;
+    size_t remaining = blocks[block_idx].size;
+    ptrdiff_t current_stride = blocks[block_idx].base_stride;
+
+    for (int i = static_cast<int>(new_shape.size()) - 1; i >= 0; --i) {
+        size_t dim = new_shape[i];
+        if (dim == 1) {
+            new_strides[i] = current_stride;
+            continue;
+        }
+        if (block_idx >= blocks.size()) {
+            return false;
+        }
+        if (dim > remaining || remaining % dim != 0) {
+            return false;
+        }
+        new_strides[i] = current_stride;
+        current_stride *= static_cast<ptrdiff_t>(dim);
+        remaining /= dim;
+        if (remaining == 1) {
+            block_idx++;
+            if (block_idx < blocks.size()) {
+                remaining = blocks[block_idx].size;
+                current_stride = blocks[block_idx].base_stride;
+            }
+        }
+    }
+
+    if (block_idx < blocks.size()) {
+        return false;
+    }
+    return true;
+}
+} // namespace
 
 Tensor::Tensor(TensorMeta meta, core::storage_t storage, size_t offset)
     : _meta(std::move(meta)), _storage(std::move(storage)), _offset(offset) {}
@@ -164,27 +268,80 @@ void Tensor::debug() const {
 }
 
 bool Tensor::isContiguous() const {
-    TO_BE_IMPLEMENTED();
+    if (_meta.shape.empty()) {
+        return true;
+    }
+    ptrdiff_t expected = 1;
+    for (int i = static_cast<int>(_meta.shape.size()) - 1; i >= 0; --i) {
+        size_t dim = _meta.shape[i];
+        ptrdiff_t stride = _meta.strides[i];
+        if (stride < 0 || stride != expected) {
+            return false;
+        }
+        expected *= static_cast<ptrdiff_t>(dim);
+    }
     return true;
 }
 
 tensor_t Tensor::permute(const std::vector<size_t> &order) const {
-    TO_BE_IMPLEMENTED();
-    return std::shared_ptr<Tensor>(new Tensor(_meta, _storage));
+    CHECK_ARGUMENT(order.size() == this->ndim(), "Permute: order size mismatch");
+    std::vector<bool> seen(this->ndim(), false);
+    for (size_t idx : order) {
+        CHECK_ARGUMENT(idx < this->ndim(), "Permute: invalid dimension index");
+        CHECK_ARGUMENT(!seen[idx], "Permute: duplicated dimension index");
+        seen[idx] = true;
+    }
+
+    TensorMeta meta;
+    meta.dtype = _meta.dtype;
+    meta.shape.resize(order.size());
+    meta.strides.resize(order.size());
+    for (size_t i = 0; i < order.size(); i++) {
+        meta.shape[i] = _meta.shape[order[i]];
+        meta.strides[i] = _meta.strides[order[i]];
+    }
+    return std::shared_ptr<Tensor>(new Tensor(std::move(meta), _storage, _offset));
 }
 
 tensor_t Tensor::view(const std::vector<size_t> &shape) const {
-    TO_BE_IMPLEMENTED();
-    return std::shared_ptr<Tensor>(new Tensor(_meta, _storage));
+    size_t new_numel = numel_from_shape(shape);
+    CHECK_ARGUMENT(new_numel == this->numel(), "View: number of elements mismatch");
+
+    TensorMeta meta;
+    meta.dtype = _meta.dtype;
+    meta.shape = shape;
+    if (this->isContiguous()) {
+        meta.strides = contiguous_strides(shape);
+        return std::shared_ptr<Tensor>(new Tensor(std::move(meta), _storage, _offset));
+    }
+
+    std::vector<ptrdiff_t> new_strides;
+    bool ok = compute_view_strides(_meta.shape, _meta.strides, shape, new_strides);
+    CHECK_ARGUMENT(ok, "View: incompatible shape for current strides");
+    meta.strides = std::move(new_strides);
+    return std::shared_ptr<Tensor>(new Tensor(std::move(meta), _storage, _offset));
 }
 
 tensor_t Tensor::slice(size_t dim, size_t start, size_t end) const {
-    TO_BE_IMPLEMENTED();
-    return std::shared_ptr<Tensor>(new Tensor(_meta, _storage));
+    CHECK_ARGUMENT(dim < this->ndim(), "Slice: dim out of range");
+    CHECK_ARGUMENT(start <= end, "Slice: start must be <= end");
+    CHECK_ARGUMENT(end <= _meta.shape[dim], "Slice: end out of range");
+    CHECK_ARGUMENT(_meta.strides[dim] >= 0, "Slice: negative stride unsupported");
+
+    TensorMeta meta = _meta;
+    meta.shape[dim] = end - start;
+    size_t byte_offset = static_cast<size_t>(_meta.strides[dim]) * start * this->elementSize();
+    return std::shared_ptr<Tensor>(new Tensor(std::move(meta), _storage, _offset + byte_offset));
 }
 
 void Tensor::load(const void *src_) {
-    TO_BE_IMPLEMENTED();
+    size_t bytes = this->numel() * this->elementSize();
+    core::context().setDevice(this->deviceType(), this->deviceId());
+    if (this->deviceType() == LLAISYS_DEVICE_CPU) {
+        core::context().runtime().api()->memcpy_sync(this->data(), src_, bytes, LLAISYS_MEMCPY_H2H);
+    } else {
+        core::context().runtime().api()->memcpy_sync(this->data(), src_, bytes, LLAISYS_MEMCPY_H2D);
+    }
 }
 
 tensor_t Tensor::contiguous() const {
