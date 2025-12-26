@@ -1,6 +1,7 @@
 import os
 import sys
 import ctypes
+import atexit
 from pathlib import Path
 
 from .runtime import load_runtime
@@ -38,6 +39,16 @@ LIB_LLAISYS = load_shared_library()
 load_runtime(LIB_LLAISYS)
 load_tensor(LIB_LLAISYS)
 load_ops(LIB_LLAISYS)
+
+
+def _shutdown_llaisys():
+    try:
+        LIB_LLAISYS.llaisysShutdown()
+    except Exception:
+        pass
+
+
+atexit.register(_shutdown_llaisys)
 
 
 __all__ = [

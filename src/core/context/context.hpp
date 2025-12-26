@@ -14,6 +14,7 @@ class Context {
 private:
     std::unordered_map<llaisysDeviceType_t, std::vector<Runtime *>> _runtime_map;
     Runtime *_current_runtime;
+    bool _is_shutdown{false};
     Context();
 
 public:
@@ -29,6 +30,7 @@ public:
 
     void setDevice(llaisysDeviceType_t device_type, int device_id);
     Runtime &runtime();
+    void shutdown();
 
     friend Context &context();
 };

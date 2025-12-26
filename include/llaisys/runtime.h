@@ -42,6 +42,9 @@ __C {
 
     // Llaisys API for switching device context
     __export void llaisysSetContextRuntime(llaisysDeviceType_t, int);
+
+    // Llaisys API for shutting down runtime/context explicitly
+    __export void llaisysShutdown();
 }
 
 #endif // LLAISYS_RUNTIME_H

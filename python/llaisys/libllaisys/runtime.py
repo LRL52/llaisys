@@ -46,3 +46,6 @@ def load_runtime(lib):
 
     lib.llaisysSetContextRuntime.argtypes = [llaisysDeviceType_t, c_int]
     lib.llaisysSetContextRuntime.restype = None
+
+    lib.llaisysShutdown.argtypes = []
+    lib.llaisysShutdown.restype = None

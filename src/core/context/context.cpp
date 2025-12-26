@@ -32,21 +32,7 @@ Context::Context() {
 }
 
 Context::~Context() {
-    // Destroy current runtime first.
-    delete _current_runtime;
-
-    for (auto &runtime_entry : _runtime_map) {
-        std::vector<Runtime *> runtimes = runtime_entry.second;
-        for (auto runtime : runtimes) {
-            if (runtime != nullptr && runtime != _current_runtime) {
-                runtime->_activate();
-                delete runtime;
-            }
-        }
-        runtimes.clear();
-    }
-    _current_runtime = nullptr;
-    _runtime_map.clear();
+    shutdown();
 }
 
 void Context::setDevice(llaisysDeviceType_t device_type, int device_id) {
@@ -68,6 +54,37 @@ void Context::setDevice(llaisysDeviceType_t device_type, int device_id) {
 Runtime &Context::runtime() {
     ASSERT(_current_runtime != nullptr, "No runtime is activated, please call setDevice() first.");
     return *_current_runtime;
+}
+
+void Context::shutdown() {
+    // shutdown 会先被前端 Python 的 _shutdown_llaisys 在退出程序时显示调用
+    // 然后 Python 解释器退出，动态库卸载顺序开始
+    // libcudart 可能先开始卸载，再卸载 libllaisys（即 LIB_LLAISYS）
+    // Context 的析构函数再次被调用，这时如果继续调用 CUDA Runtime API 就会出错
+    if (_is_shutdown) {
+        return;
+    }
+    _is_shutdown = true;
+
+    Runtime *current = _current_runtime;
+    _current_runtime = nullptr;
+
+    // Destroy current runtime first.
+    if (current != nullptr) {
+        delete current;
+    }
+
+    for (auto &runtime_entry : _runtime_map) {
+        auto &runtimes = runtime_entry.second;
+        for (auto &runtime : runtimes) {
+            if (runtime != nullptr && runtime != current) {
+                runtime->_activate();
+                delete runtime;
+            }
+            runtime = nullptr;
+        }
+    }
+    _runtime_map.clear();
 }
 
 // Global API to get thread-local context.

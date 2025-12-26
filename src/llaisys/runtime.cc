@@ -7,6 +7,11 @@ __C void llaisysSetContextRuntime(llaisysDeviceType_t device_type, int device_id
     llaisys::core::context().setDevice(device_type, device_id);
 }
 
+// Llaisys API for shutting down runtime/context explicitly.
+__C void llaisysShutdown() {
+    llaisys::core::context().shutdown();
+}
+
 // Llaisys API for getting the runtime APIs
 __C const LlaisysRuntimeAPI *llaisysGetRuntimeAPI(llaisysDeviceType_t device_type) {
     return llaisys::device::getRuntimeAPI(device_type);
