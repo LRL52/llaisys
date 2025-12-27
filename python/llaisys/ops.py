@@ -1,26 +1,44 @@
 import os
-from .libllaisys import LIB_LLAISYS
-from .libllaisys import NINETOOTHED
-from .tensor import Tensor
 from ctypes import c_float, c_int
 
+from .tensor import Tensor
 
-if os.environ.get("ENABLE_NT") == "True":
+
+_USE_TRITON = os.environ.get("ENABLE_TRITON") == "True"
+_USE_NT = os.environ.get("ENABLE_NT") == "True"
+assert not (_USE_TRITON and _USE_NT), "Cannot enable both TRITON and NINETOOTHED at the same time."
+
+if _USE_TRITON:
+    from .libllaisys import triton as TRITON
+
+    _CURRENT_LIB = TRITON
+    print("LLAISYS Ops: Using TRITON for accelerated kernels.")
+elif _USE_NT:
+    from .libllaisys import NINETOOTHED
+    
     _CURRENT_LIB = NINETOOTHED
-    # print("LLAISYS Ops: Using NINETOOTHED for accelerated kernels.")
+    print("LLAISYS Ops: Using NINETOOTHED for accelerated kernels.")
 else:
+    from .libllaisys import LIB_LLAISYS
+    
     _CURRENT_LIB = LIB_LLAISYS
-    # print("LLAISYS Ops: Using default LIB_LLAISYS kernels.")
+    print("LLAISYS Ops: Using default LIB_LLAISYS kernels.")
 
 
 class Ops:
     @staticmethod
     def add(c: Tensor, a: Tensor, b: Tensor):
-        _CURRENT_LIB.llaisysAdd(c.lib_tensor(), a.lib_tensor(), b.lib_tensor())
+        if _USE_TRITON:
+            _CURRENT_LIB.llaisysAdd(c, a, b)
+        else:
+            _CURRENT_LIB.llaisysAdd(c.lib_tensor(), a.lib_tensor(), b.lib_tensor())
 
     @staticmethod
     def argmax(max_idx: Tensor, max_val: Tensor, vals: Tensor):
-        _CURRENT_LIB.llaisysArgmax(max_idx.lib_tensor(), max_val.lib_tensor(), vals.lib_tensor())
+        if _USE_TRITON:
+            _CURRENT_LIB.llaisysArgmax(max_idx, max_val, vals)
+        else:
+            _CURRENT_LIB.llaisysArgmax(max_idx.lib_tensor(), max_val.lib_tensor(), vals.lib_tensor())
 
     @staticmethod
     def embedding(out: Tensor, index: Tensor, weight: Tensor):
