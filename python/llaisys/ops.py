@@ -42,15 +42,17 @@ class Ops:
 
     @staticmethod
     def embedding(out: Tensor, index: Tensor, weight: Tensor):
-        _CURRENT_LIB.llaisysEmbedding(
-            out.lib_tensor(), index.lib_tensor(), weight.lib_tensor()
-        )
+        if _USE_TRITON:
+            _CURRENT_LIB.llaisysEmbedding(out, index, weight)
+        else:
+            _CURRENT_LIB.llaisysEmbedding(out.lib_tensor(), index.lib_tensor(), weight.lib_tensor())
 
     @staticmethod
     def linear(out: Tensor, inp: Tensor, weight: Tensor, bias: Tensor):
-        _CURRENT_LIB.llaisysLinear(
-            out.lib_tensor(), inp.lib_tensor(), weight.lib_tensor(), bias.lib_tensor()
-        )
+        if _USE_TRITON:
+            _CURRENT_LIB.llaisysLinear(out, inp, weight, bias)
+        else:
+            _CURRENT_LIB.llaisysLinear(out.lib_tensor(), inp.lib_tensor(), weight.lib_tensor(), bias.lib_tensor())
 
     @staticmethod
     def rearrange(out: Tensor, inp: Tensor):

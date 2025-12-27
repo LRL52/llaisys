@@ -4,6 +4,8 @@ import triton.language as tl
 
 from .kernels.add import add_kernel
 from .kernels.argmax import argmax_stage1_kernel, argmax_stageN_kernel
+from .kernels.embedding import embedding_kernel
+from .kernels.linear import linear_kernel
 from ..llaisys_types import DataType, DeviceType
 from ...runtime import RuntimeAPI
 from ...tensor import Tensor
@@ -121,6 +123,37 @@ def _validate_argmax_inputs(op_name, max_idx, max_val, vals):
     _require_dtype(op_name, max_idx, DataType.I64)
 
 
+def _validate_embedding_inputs(op_name, out, index, weight):
+    _require_nvidia(op_name, out, index, weight)
+    _require_same_device(op_name, out, index, weight)
+    _require_contiguous(op_name, out, index, weight)
+    _require_ndim(op_name, index, 1)
+    _require_ndim(op_name, weight, 2)
+    _require_ndim(op_name, out, 2)
+    _require_dtype(op_name, index, DataType.I64)
+    _require_float_dtype(op_name, out, weight)
+    _require_same_dtype(op_name, out, weight)
+    _require(out.shape()[0] == index.shape()[0], f"{op_name} requires out.shape[0] == index.shape[0]")
+    _require(out.shape()[1] == weight.shape()[1], f"{op_name} requires out.shape[1] == weight.shape[1]")
+
+
+def _validate_linear_inputs(op_name, out, inp, weight, bias):
+    _require_nvidia(op_name, out, inp, weight, bias)
+    _require_same_device(op_name, out, inp, weight, bias)
+    _require_contiguous(op_name, out, inp, weight, bias)
+    _require_ndim(op_name, out, 2)
+    _require_ndim(op_name, inp, 2)
+    _require_ndim(op_name, weight, 2)
+    _require_float_dtype(op_name, out, inp, weight, bias)
+    _require_same_dtype(op_name, out, inp, weight, bias)
+    _require(out.shape()[0] == inp.shape()[0], f"{op_name} requires out.shape[0] == inp.shape[0]")
+    _require(out.shape()[1] == weight.shape()[0], f"{op_name} requires out.shape[1] == weight.shape[0]")
+    _require(inp.shape()[1] == weight.shape()[1], f"{op_name} requires inp.shape[1] == weight.shape[1]")
+    if bias is not None:
+        _require_ndim(op_name, bias, 1)
+        _require(bias.shape()[0] == weight.shape()[0], f"{op_name} requires bias.shape[0] == weight.shape[0]")
+
+
 class TritonTensor:
     def __init__(self, tensor, op_name):
         self._tensor = tensor
@@ -210,3 +243,79 @@ def llaisysArgmax(max_idx, max_val, vals):
 
     runtime.device_synchronize()
     return max_idx, max_val
+
+
+def llaisysEmbedding(out, index, weight):
+    op_name = "Triton embedding"
+    _validate_embedding_inputs(op_name, out, index, weight)
+
+    n_rows = index.shape()[0]
+    emb_dim = weight.shape()[1]
+    if n_rows == 0 or emb_dim == 0:
+        return out
+
+    runtime = RuntimeAPI(DeviceType.NVIDIA)
+    runtime.set_device(weight.device_id())
+
+    out_t = TritonTensor(out, op_name)
+    idx_t = TritonTensor(index, op_name)
+    weight_t = TritonTensor(weight, op_name)
+
+    grid = lambda meta: (n_rows, triton.cdiv(emb_dim, meta["BLOCK_D"]))
+    embedding_kernel[grid](out_t, idx_t, weight_t, emb_dim)
+
+    runtime.device_synchronize()
+    return out
+
+
+def llaisysLinear(out, inp, weight, bias):
+    op_name = "Triton linear"
+    _validate_linear_inputs(op_name, out, inp, weight, bias)
+
+    # [M, K] @ [N, K]^T = [M, N]
+    m = out.shape()[0]
+    n = out.shape()[1]
+    k = inp.shape()[1]
+    if m == 0 or n == 0 or k == 0:
+        return out
+
+    runtime = RuntimeAPI(DeviceType.NVIDIA)
+    runtime.set_device(out.device_id())
+
+    a = TritonTensor(inp, op_name)
+    b = TritonTensor(weight, op_name)
+    c = TritonTensor(out, op_name)
+    if bias is None:
+        bias_t = c
+        has_bias = False
+        stride_bias = 0
+    else:
+        bias_t = TritonTensor(bias, op_name)
+        has_bias = True
+        stride_bias = bias.strides()[0]
+
+    stride_am, stride_ak = inp.strides()
+    stride_bn, stride_bk = weight.strides()
+    stride_cm, stride_cn = out.strides()
+
+    grid = lambda meta: (triton.cdiv(m, meta["BLOCK_M"]) * triton.cdiv(n, meta["BLOCK_N"]),)
+    linear_kernel[grid](
+        a,
+        b,
+        c,
+        bias_t,
+        m,
+        n,
+        k,
+        stride_am,
+        stride_ak,
+        stride_bn,
+        stride_bk,
+        stride_cm,
+        stride_cn,
+        stride_bias,
+        HAS_BIAS=has_bias,
+    )
+
+    runtime.device_synchronize()
+    return out
