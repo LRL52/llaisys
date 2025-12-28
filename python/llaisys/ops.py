@@ -74,14 +74,14 @@ class Ops:
 
     @staticmethod
     def self_attention(attn_val: Tensor, q: Tensor, k: Tensor, v: Tensor, scale: float):
-        _CURRENT_LIB.llaisysSelfAttention(
-            attn_val.lib_tensor(),
-            q.lib_tensor(),
-            k.lib_tensor(),
-            v.lib_tensor(),
-            c_float(scale),
-        )
+        if _USE_TRITON:
+            _CURRENT_LIB.llaisysSelfAttention(attn_val, q, k, v, scale)
+        else:
+            _CURRENT_LIB.llaisysSelfAttention(attn_val.lib_tensor(), q.lib_tensor(), k.lib_tensor(), v.lib_tensor(), c_float(scale))
 
     @staticmethod
     def swiglu(out: Tensor, gate: Tensor, up: Tensor):
-        _CURRENT_LIB.llaisysSwiGLU(out.lib_tensor(), gate.lib_tensor(), up.lib_tensor())
+        if _USE_TRITON:
+            _CURRENT_LIB.llaisysSwiGLU(out, gate, up)
+        else:
+            _CURRENT_LIB.llaisysSwiGLU(out.lib_tensor(), gate.lib_tensor(), up.lib_tensor())

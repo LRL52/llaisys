@@ -8,6 +8,8 @@ from .kernels.embedding import embedding_kernel
 from .kernels.linear import linear_kernel
 from .kernels.rms_norm import rms_norm_kernel
 from .kernels.rope import rope_kernel
+from .kernels.self_attention import self_attention_kernel
+from .kernels.swiglu import swiglu_kernel
 from ..llaisys_types import DataType, DeviceType
 from ...runtime import RuntimeAPI
 from ...tensor import Tensor
@@ -182,6 +184,26 @@ def _validate_rope_inputs(op_name, out, inp, pos_ids):
     _require(pos_ids.shape()[0] == inp.shape()[0], f"{op_name} requires pos_ids.shape[0] == inp.shape[0]")
     _require(inp.shape()[2] % 2 == 0, f"{op_name} requires even head_dim")
     _require_dtype(op_name, pos_ids, DataType.I64)
+
+
+def _validate_self_attention_inputs(op_name, attn_val, q, k, v):
+    _require_nvidia(op_name, attn_val, q, k, v)
+    _require_same_device(op_name, attn_val, q, k, v)
+    _require_contiguous(op_name, attn_val, q, k, v)
+    _require_ndim(op_name, attn_val, 3)
+    _require_ndim(op_name, q, 3)
+    _require_ndim(op_name, k, 3)
+    _require_ndim(op_name, v, 3)
+    _require_float_dtype(op_name, attn_val, q, k, v)
+    _require_same_dtype(op_name, attn_val, q, k, v)
+
+    _require(q.shape()[0] == attn_val.shape()[0], f"{op_name} requires attn_val.shape[0] == q.shape[0]")
+    _require(q.shape()[1] == attn_val.shape()[1], f"{op_name} requires attn_val.shape[1] == q.shape[1]")
+    _require(k.shape()[0] == v.shape()[0], f"{op_name} requires k.shape[0] == v.shape[0]")
+    _require(k.shape()[1] == v.shape()[1], f"{op_name} requires k.shape[1] == v.shape[1]")
+    _require(q.shape()[2] == k.shape()[2], f"{op_name} requires q.shape[2] == k.shape[2]")
+    _require(attn_val.shape()[2] == v.shape()[2], f"{op_name} requires attn_val.shape[2] == v.shape[2]")
+    _require(q.shape()[1] % k.shape()[1] == 0, f"{op_name} requires nh % nkvh == 0")
 
 
 class TritonTensor:
@@ -427,6 +449,84 @@ def llaisysROPE(out, inp, pos_ids, theta):
         log2_theta,
         N_COLS=head_dim,
     )
+
+    runtime.device_synchronize()
+    return out
+
+
+def llaisysSelfAttention(attn_val, q, k, v, scale):
+    op_name = "Triton self_attention"
+    _validate_self_attention_inputs(op_name, attn_val, q, k, v)
+
+    qlen, nh, qkd = q.shape()
+    kvlen, nkvh, _ = k.shape()
+    _, _, vd = v.shape()
+    if qlen == 0 or kvlen == 0 or nh == 0 or qkd == 0 or vd == 0:
+        return attn_val
+
+    runtime = RuntimeAPI(DeviceType.NVIDIA)
+    runtime.set_device(attn_val.device_id())
+
+    q_t = TritonTensor(q, op_name)
+    k_t = TritonTensor(k, op_name)
+    v_t = TritonTensor(v, op_name)
+    o_t = TritonTensor(attn_val, op_name)
+
+    q_stride_m, q_stride_h, q_stride_k = q.strides()
+    k_stride_n, k_stride_h, k_stride_k = k.strides()
+    v_stride_n, v_stride_h, v_stride_k = v.strides()
+    o_stride_m, o_stride_h, o_stride_k = attn_val.strides()
+
+    group_size = nh // nkvh
+
+    grid = lambda meta: (triton.cdiv(qlen, meta["BLOCK_SIZE_M"]), nh)
+
+    self_attention_kernel[grid](
+        q_t,
+        k_t,
+        v_t,
+        o_t,
+        q_stride_m,
+        q_stride_h,
+        q_stride_k,
+        k_stride_n,
+        k_stride_h,
+        k_stride_k,
+        v_stride_n,
+        v_stride_h,
+        v_stride_k,
+        o_stride_m,
+        o_stride_h,
+        o_stride_k,
+        qlen,
+        kvlen,
+        group_size,
+        scale,
+        QK_DIM=qkd,
+        V_DIM=vd,
+    )
+
+    runtime.device_synchronize()
+    return attn_val
+
+
+def llaisysSwiGLU(out, gate, up):
+    op_name = "Triton swiglu"
+    _validate_elementwise(op_name, out, gate, up)
+
+    n_elements = _numel(out.shape())
+    if n_elements == 0:
+        return out
+
+    runtime = RuntimeAPI(DeviceType.NVIDIA)
+    runtime.set_device(out.device_id())
+
+    gate_t = TritonTensor(gate, op_name)
+    up_t = TritonTensor(up, op_name)
+    out_t = TritonTensor(out, op_name)
+
+    grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK"]),)
+    swiglu_kernel[grid](gate_t, up_t, out_t, n_elements)
 
     runtime.device_synchronize()
     return out

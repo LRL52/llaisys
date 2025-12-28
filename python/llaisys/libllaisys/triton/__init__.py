@@ -5,6 +5,8 @@ from .setup_kernels import (
     llaisysLinear,
     llaisysRmsNorm,
     llaisysROPE,
+    llaisysSelfAttention,
+    llaisysSwiGLU,
 )
 
 __all__ = [
@@ -14,4 +16,6 @@ __all__ = [
     "llaisysLinear",
     "llaisysRmsNorm",
     "llaisysROPE",
+    "llaisysSelfAttention",
+    "llaisysSwiGLU",
 ]
