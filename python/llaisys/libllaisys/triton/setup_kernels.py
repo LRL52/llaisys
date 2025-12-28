@@ -6,6 +6,8 @@ from .kernels.add import add_kernel
 from .kernels.argmax import argmax_stage1_kernel, argmax_stageN_kernel
 from .kernels.embedding import embedding_kernel
 from .kernels.linear import linear_kernel
+from .kernels.rms_norm import rms_norm_kernel
+from .kernels.rope import rope_kernel
 from ..llaisys_types import DataType, DeviceType
 from ...runtime import RuntimeAPI
 from ...tensor import Tensor
@@ -152,6 +154,34 @@ def _validate_linear_inputs(op_name, out, inp, weight, bias):
     if bias is not None:
         _require_ndim(op_name, bias, 1)
         _require(bias.shape()[0] == weight.shape()[0], f"{op_name} requires bias.shape[0] == weight.shape[0]")
+
+
+def _validate_rms_norm_inputs(op_name, out, inp, weight):
+    _require_nvidia(op_name, out, inp, weight)
+    _require_same_device(op_name, out, inp, weight)
+    _require_contiguous(op_name, out, inp, weight)
+    _require_ndim(op_name, out, 2)
+    _require_ndim(op_name, inp, 2)
+    _require_ndim(op_name, weight, 1)
+    _require_float_dtype(op_name, out, inp, weight)
+    _require_same_dtype(op_name, out, inp, weight)
+    _require(out.shape() == inp.shape(), f"{op_name} requires out.shape == inp.shape")
+    _require(weight.shape()[0] == inp.shape()[1], f"{op_name} requires weight.shape[0] == inp.shape[1]")
+
+
+def _validate_rope_inputs(op_name, out, inp, pos_ids):
+    _require_nvidia(op_name, out, inp, pos_ids)
+    _require_same_device(op_name, out, inp, pos_ids)
+    _require_contiguous(op_name, out, inp, pos_ids)
+    _require_ndim(op_name, out, 3)
+    _require_ndim(op_name, inp, 3)
+    _require_ndim(op_name, pos_ids, 1)
+    _require_float_dtype(op_name, out, inp)
+    _require_same_dtype(op_name, out, inp)
+    _require(out.shape() == inp.shape(), f"{op_name} requires out.shape == inp.shape")
+    _require(pos_ids.shape()[0] == inp.shape()[0], f"{op_name} requires pos_ids.shape[0] == inp.shape[0]")
+    _require(inp.shape()[2] % 2 == 0, f"{op_name} requires even head_dim")
+    _require_dtype(op_name, pos_ids, DataType.I64)
 
 
 class TritonTensor:
@@ -315,6 +345,87 @@ def llaisysLinear(out, inp, weight, bias):
         stride_cn,
         stride_bias,
         HAS_BIAS=has_bias,
+    )
+
+    runtime.device_synchronize()
+    return out
+
+
+def llaisysRmsNorm(out, inp, weight, eps):
+    op_name = "Triton rms_norm"
+    _validate_rms_norm_inputs(op_name, out, inp, weight)
+
+    n_rows = inp.shape()[0]
+    n_cols = inp.shape()[1]
+    if n_rows == 0 or n_cols == 0:
+        return out
+
+    runtime = RuntimeAPI(DeviceType.NVIDIA)
+    runtime.set_device(out.device_id())
+
+    x = TritonTensor(inp, op_name)
+    w = TritonTensor(weight, op_name)
+    y = TritonTensor(out, op_name)
+
+    stride_xm, stride_xn = inp.strides()
+    stride_om, stride_on = out.strides()
+    stride_w = weight.strides()[0]
+
+    grid = (n_rows,)
+    rms_norm_kernel[grid](
+        x,
+        w,
+        y,
+        stride_xm,
+        stride_xn,
+        stride_w,
+        stride_om,
+        stride_on,
+        eps,
+        N_COLS=n_cols,
+    )
+
+    runtime.device_synchronize()
+    return out
+
+
+def llaisysROPE(out, inp, pos_ids, theta):
+    op_name = "Triton rope"
+    _validate_rope_inputs(op_name, out, inp, pos_ids)
+
+    seq_len, n_heads, head_dim = inp.shape()
+    if seq_len == 0 or n_heads == 0 or head_dim == 0:
+        return out
+
+    runtime = RuntimeAPI(DeviceType.NVIDIA)
+    runtime.set_device(out.device_id())
+
+    x = TritonTensor(inp, op_name)
+    y = TritonTensor(out, op_name)
+    pos = TritonTensor(pos_ids, op_name)
+
+    stride_xs, stride_xh, stride_xd = inp.strides()
+    stride_os, stride_oh, stride_od = out.strides()
+    stride_pos = pos_ids.strides()[0]
+
+    # Precompute log2(theta) on host for accuracy and avoid device log.
+    log2_theta = math.log2(theta)
+
+    grid = lambda meta: (seq_len, n_heads, triton.cdiv(head_dim // 2, meta["BLOCK_SIZE"]))
+
+    rope_kernel[grid](
+        x,
+        y,
+        pos,
+        stride_xs,
+        stride_xh,
+        stride_xd,
+        stride_os,
+        stride_oh,
+        stride_od,
+        stride_pos,
+        log2_theta,
+        N_COLS=head_dim,
     )
 
     runtime.device_synchronize()

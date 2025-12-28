@@ -60,15 +60,17 @@ class Ops:
 
     @staticmethod
     def rms_norm(out: Tensor, inp: Tensor, weight: Tensor, eps: float):
-        _CURRENT_LIB.llaisysRmsNorm(
-            out.lib_tensor(), inp.lib_tensor(), weight.lib_tensor(), c_float(eps)
-        )
+        if _USE_TRITON:
+            _CURRENT_LIB.llaisysRmsNorm(out, inp, weight, eps)
+        else:
+            _CURRENT_LIB.llaisysRmsNorm(out.lib_tensor(), inp.lib_tensor(), weight.lib_tensor(), c_float(eps))
 
     @staticmethod
     def rope(out: Tensor, inp: Tensor, pos_ids: Tensor, theta: float):
-        _CURRENT_LIB.llaisysROPE(
-            out.lib_tensor(), inp.lib_tensor(), pos_ids.lib_tensor(), c_float(theta)
-        )
+        if _USE_TRITON:
+            _CURRENT_LIB.llaisysROPE(out, inp, pos_ids, theta)
+        else:
+            _CURRENT_LIB.llaisysROPE(out.lib_tensor(), inp.lib_tensor(), pos_ids.lib_tensor(), c_float(theta))
 
     @staticmethod
     def self_attention(attn_val: Tensor, q: Tensor, k: Tensor, v: Tensor, scale: float):
