@@ -1,6 +1,7 @@
 from typing import Sequence, List
 import atexit
-from ctypes import c_int, c_int64, c_size_t
+import ctypes
+from ctypes import c_int, c_int64
 from pathlib import Path
 import json
 import math
@@ -175,22 +176,22 @@ class Qwen2:
         raise TypeError(f"Unsupported dtype: {dtype_name}")
 
     def _load_weights(self, model_path: Path):
-        dtype_map = {
-            "BF16": np.uint16,
-            "F16": np.float16,
-            "F32": np.float32,
-            "F64": np.float64,
-            "I64": np.int64,
-            "I32": np.int32,
-            "I16": np.int16,
-            "I8": np.int8,
-            "U8": np.uint8,
-            "BOOL": np.bool_,
-        }
+        # dtype_sizes = {
+        #     "BF16": 2,
+        #     "F16": 2,
+        #     "F32": 4,
+        #     "F64": 8,
+        #     "I64": 8,
+        #     "I32": 4,
+        #     "I16": 2,
+        #     "I8": 1,
+        #     "U8": 1,
+        #     "BOOL": 1,
+        # }
 
         for file in sorted(model_path.glob("*.safetensors")):
             with open(file, "rb") as f:
-                mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+                mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY)
                 try:
                     if mm.size() < 8:
                         raise ValueError(f"Invalid safetensors file: {file}")
@@ -203,18 +204,26 @@ class Qwen2:
                     for name_, info in header.items():
                         if name_ == "__metadata__":
                             continue
-                        dtype = info["dtype"]
-                        shape = info["shape"]
+                        # dtype = info["dtype"]
+                        # shape = info["shape"]
                         start, end = info["data_offsets"]
-                        np_dtype = dtype_map.get(dtype)
-                        if np_dtype is None:
-                            raise TypeError(f"Unsupported safetensors dtype: {dtype}")
+                        # elem_size = dtype_sizes.get(dtype)
+                        # if elem_size is None:
+                        #     raise TypeError(f"Unsupported safetensors dtype: {dtype}")
 
-                        buf = memoryview(mm)[data_start + start : data_start + end]
-                        np_arr = np.frombuffer(buf, dtype=np_dtype)
-                        if len(shape) > 0:
-                            np_arr = np_arr.reshape(shape)
-                        src_ptr = np_arr.ctypes.data
+                        # numel = 1
+                        # for dim in shape:
+                        #     numel *= dim
+                        # expected_bytes = numel * elem_size
+                        # actual_bytes = end - start
+                        # if actual_bytes != expected_bytes:
+                        #     raise ValueError(
+                        #         f"Size mismatch for {name_}: expected {expected_bytes}, got {actual_bytes}"
+                        #     )
+
+                        offset = data_start + start
+                        ptr_obj = ctypes.c_char.from_buffer(mm, offset)
+                        src_ptr = ctypes.addressof(ptr_obj)
 
                         if name_ == "model.embed_tokens.weight":
                             self.in_embed.load(src_ptr)
@@ -258,9 +267,7 @@ class Qwen2:
                         elif ".mlp.down_proj.weight" in name_:
                             layer = int(name_.split(".")[2])
                             self.mlp_down_w[layer].load(src_ptr)
-                        # release views before closing mmap
-                        np_arr = None
-                        buf = None
+                        ptr_obj = None
                 finally:
                     mm.close()
 
