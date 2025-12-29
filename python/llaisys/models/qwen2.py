@@ -4,9 +4,10 @@ from ctypes import c_int, c_int64, c_size_t
 from pathlib import Path
 import json
 import math
+import mmap
+import struct
 
 import numpy as np
-import safetensors
 
 from ..libllaisys import LIB_LLAISYS, DeviceType, DataType, MemcpyKind, llaisysDeviceType_t
 from ..libllaisys.qwen2 import LlaisysQwen2Meta, LlaisysQwen2Weights
@@ -174,75 +175,94 @@ class Qwen2:
         raise TypeError(f"Unsupported dtype: {dtype_name}")
 
     def _load_weights(self, model_path: Path):
-        # prefer numpy backend, fallback to torch for bf16
+        dtype_map = {
+            "BF16": np.uint16,
+            "F16": np.float16,
+            "F32": np.float32,
+            "F64": np.float64,
+            "I64": np.int64,
+            "I32": np.int32,
+            "I16": np.int16,
+            "I8": np.int8,
+            "U8": np.uint8,
+            "BOOL": np.bool_,
+        }
+
         for file in sorted(model_path.glob("*.safetensors")):
-            if self._meta.dtype == DataType.BF16:
-                data_ = safetensors.safe_open(file, framework="pt", device="cpu")
-                use_torch = True
-            else:
+            with open(file, "rb") as f:
+                mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
                 try:
-                    data_ = safetensors.safe_open(file, framework="numpy", device="cpu")
-                    use_torch = False
-                except Exception:
-                    data_ = safetensors.safe_open(file, framework="pt", device="cpu")
-                    use_torch = True
+                    if mm.size() < 8:
+                        raise ValueError(f"Invalid safetensors file: {file}")
+                    header_len = struct.unpack_from("<Q", mm, 0)[0]
+                    header_start = 8
+                    header_end = header_start + header_len
+                    header = json.loads(mm[header_start:header_end].decode("utf-8"))
+                    data_start = header_end
 
-            for name_ in data_.keys():
-                tensor_ = data_.get_tensor(name_)
-                if use_torch:
-                    import torch
+                    for name_, info in header.items():
+                        if name_ == "__metadata__":
+                            continue
+                        dtype = info["dtype"]
+                        shape = info["shape"]
+                        start, end = info["data_offsets"]
+                        np_dtype = dtype_map.get(dtype)
+                        if np_dtype is None:
+                            raise TypeError(f"Unsupported safetensors dtype: {dtype}")
 
-                    if not isinstance(tensor_, torch.Tensor):
-                        raise TypeError(f"Expected torch.Tensor, got {type(tensor_)}")
-                    if not tensor_.is_contiguous():
-                        tensor_ = tensor_.contiguous()
-                    src_ptr = tensor_.data_ptr()
-                else:
-                    np_arr = np.ascontiguousarray(tensor_)
-                    src_ptr = np_arr.ctypes.data
+                        buf = memoryview(mm)[data_start + start : data_start + end]
+                        np_arr = np.frombuffer(buf, dtype=np_dtype)
+                        if len(shape) > 0:
+                            np_arr = np_arr.reshape(shape)
+                        src_ptr = np_arr.ctypes.data
 
-                if name_ == "model.embed_tokens.weight":
-                    self.in_embed.load(src_ptr)
-                elif name_ == "lm_head.weight":
-                    self.out_embed.load(src_ptr)
-                elif name_ == "model.norm.weight":
-                    self.out_norm_w.load(src_ptr)
-                elif ".input_layernorm.weight" in name_:
-                    layer = int(name_.split(".")[2])
-                    self.attn_norm_w[layer].load(src_ptr)
-                elif ".self_attn.q_proj.weight" in name_:
-                    layer = int(name_.split(".")[2])
-                    self.attn_q_w[layer].load(src_ptr)
-                elif ".self_attn.q_proj.bias" in name_:
-                    layer = int(name_.split(".")[2])
-                    self.attn_q_b[layer].load(src_ptr)
-                elif ".self_attn.k_proj.weight" in name_:
-                    layer = int(name_.split(".")[2])
-                    self.attn_k_w[layer].load(src_ptr)
-                elif ".self_attn.k_proj.bias" in name_:
-                    layer = int(name_.split(".")[2])
-                    self.attn_k_b[layer].load(src_ptr)
-                elif ".self_attn.v_proj.weight" in name_:
-                    layer = int(name_.split(".")[2])
-                    self.attn_v_w[layer].load(src_ptr)
-                elif ".self_attn.v_proj.bias" in name_:
-                    layer = int(name_.split(".")[2])
-                    self.attn_v_b[layer].load(src_ptr)
-                elif ".self_attn.o_proj.weight" in name_:
-                    layer = int(name_.split(".")[2])
-                    self.attn_o_w[layer].load(src_ptr)
-                elif ".post_attention_layernorm.weight" in name_:
-                    layer = int(name_.split(".")[2])
-                    self.mlp_norm_w[layer].load(src_ptr)
-                elif ".mlp.gate_proj.weight" in name_:
-                    layer = int(name_.split(".")[2])
-                    self.mlp_gate_w[layer].load(src_ptr)
-                elif ".mlp.up_proj.weight" in name_:
-                    layer = int(name_.split(".")[2])
-                    self.mlp_up_w[layer].load(src_ptr)
-                elif ".mlp.down_proj.weight" in name_:
-                    layer = int(name_.split(".")[2])
-                    self.mlp_down_w[layer].load(src_ptr)
+                        if name_ == "model.embed_tokens.weight":
+                            self.in_embed.load(src_ptr)
+                        elif name_ == "lm_head.weight":
+                            self.out_embed.load(src_ptr)
+                        elif name_ == "model.norm.weight":
+                            self.out_norm_w.load(src_ptr)
+                        elif ".input_layernorm.weight" in name_:
+                            layer = int(name_.split(".")[2])
+                            self.attn_norm_w[layer].load(src_ptr)
+                        elif ".self_attn.q_proj.weight" in name_:
+                            layer = int(name_.split(".")[2])
+                            self.attn_q_w[layer].load(src_ptr)
+                        elif ".self_attn.q_proj.bias" in name_:
+                            layer = int(name_.split(".")[2])
+                            self.attn_q_b[layer].load(src_ptr)
+                        elif ".self_attn.k_proj.weight" in name_:
+                            layer = int(name_.split(".")[2])
+                            self.attn_k_w[layer].load(src_ptr)
+                        elif ".self_attn.k_proj.bias" in name_:
+                            layer = int(name_.split(".")[2])
+                            self.attn_k_b[layer].load(src_ptr)
+                        elif ".self_attn.v_proj.weight" in name_:
+                            layer = int(name_.split(".")[2])
+                            self.attn_v_w[layer].load(src_ptr)
+                        elif ".self_attn.v_proj.bias" in name_:
+                            layer = int(name_.split(".")[2])
+                            self.attn_v_b[layer].load(src_ptr)
+                        elif ".self_attn.o_proj.weight" in name_:
+                            layer = int(name_.split(".")[2])
+                            self.attn_o_w[layer].load(src_ptr)
+                        elif ".post_attention_layernorm.weight" in name_:
+                            layer = int(name_.split(".")[2])
+                            self.mlp_norm_w[layer].load(src_ptr)
+                        elif ".mlp.gate_proj.weight" in name_:
+                            layer = int(name_.split(".")[2])
+                            self.mlp_gate_w[layer].load(src_ptr)
+                        elif ".mlp.up_proj.weight" in name_:
+                            layer = int(name_.split(".")[2])
+                            self.mlp_up_w[layer].load(src_ptr)
+                        elif ".mlp.down_proj.weight" in name_:
+                            layer = int(name_.split(".")[2])
+                            self.mlp_down_w[layer].load(src_ptr)
+                        # release views before closing mmap
+                        np_arr = None
+                        buf = None
+                finally:
+                    mm.close()
 
     def _create_int_tensor(self, data: List[int]):
         arr = np.array(data, dtype=np.int64)
