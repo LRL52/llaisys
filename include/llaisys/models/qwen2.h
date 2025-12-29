@@ -37,6 +37,10 @@ __C {
 
     __export struct LlaisysQwen2Weights *llaisysQwen2ModelWeights(struct LlaisysQwen2Model * model);
 
+    __export llaisysTensor_t llaisysQwen2ModelKCache(struct LlaisysQwen2Model * model, size_t layer);
+
+    __export llaisysTensor_t llaisysQwen2ModelVCache(struct LlaisysQwen2Model * model, size_t layer);
+
     __export int64_t llaisysQwen2ModelInfer(struct LlaisysQwen2Model * model, int64_t * token_ids, size_t ntoken);
 }
 #endif // LLAISYS_MODELS_QWEN2_H
