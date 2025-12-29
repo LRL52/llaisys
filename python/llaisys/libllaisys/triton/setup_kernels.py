@@ -430,9 +430,6 @@ def llaisysROPE(out, inp, pos_ids, theta):
     stride_os, stride_oh, stride_od = out.strides()
     stride_pos = pos_ids.strides()[0]
 
-    # Precompute log2(theta) on host for accuracy and avoid device log.
-    log2_theta = math.log2(theta)
-
     grid = lambda meta: (seq_len, n_heads, triton.cdiv(head_dim // 2, meta["BLOCK_SIZE"]))
 
     rope_kernel[grid](
@@ -446,7 +443,7 @@ def llaisysROPE(out, inp, pos_ids, theta):
         stride_oh,
         stride_od,
         stride_pos,
-        log2_theta,
+        theta,
         N_COLS=head_dim,
     )
 
