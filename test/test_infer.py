@@ -23,9 +23,11 @@ def load_hf_model(model_path=None, device_name="cpu"):
         print(f"Loading model from Hugging Face: {model_id}")
         model_path = snapshot_download(model_id)
     tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token = tokenizer.eos_token
     model = AutoModelForCausalLM.from_pretrained(
         model_path,
-        torch_dtype=torch.bfloat16,
+        dtype=torch.bfloat16,
         device_map=torch_device(device_name),
         trust_remote_code=True,
     )
@@ -41,10 +43,21 @@ def hf_infer(
         add_generation_prompt=True,
         tokenize=False,
     )
-    inputs = tokenizer.encode(input_content, return_tensors="pt").to(model.device)
+    tokenized = tokenizer(input_content, return_tensors="pt")
+    inputs = tokenized["input_ids"].to(model.device)
+    attention_mask = tokenized.get("attention_mask")
+    if attention_mask is None:
+        attention_mask = torch.ones_like(inputs)
+    else:
+        attention_mask = attention_mask.to(model.device)
+    pad_token_id = tokenizer.pad_token_id
+    if pad_token_id is None:
+        pad_token_id = tokenizer.eos_token_id
     with torch.no_grad():
         outputs = model.generate(
             inputs,
+            attention_mask=attention_mask,
+            pad_token_id=pad_token_id,
             max_new_tokens=max_new_tokens,
             top_k=top_k,
             top_p=top_p,
