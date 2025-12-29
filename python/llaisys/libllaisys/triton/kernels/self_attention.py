@@ -76,42 +76,14 @@ def self_attention_kernel(
 
     kv_head = pid_h // group_size
     scale_f = tl.full((), scale, tl.float32)
+    # log2_e = tl.full((), 1.4426950408889634, tl.float32)
+    LOG2_E = 1.4426950408889634
     causal_offset = seq_len_k_v - seq_len_q
 
     m_i = tl.where(mask_m, -float("inf"), 0.0).to(tl.float32)
-
-    # First pass: compute row-wise max for numerical stability (closer to torch sdpa)
-    start_n = 0
-    while start_n < seq_len_k_v:
-        offs_n = start_n + tl.arange(0, BLOCK_SIZE_N)
-        mask_n = offs_n < seq_len_k_v
-
-        k_ptrs = (
-            k_ptr
-            + offs_n[:, None] * k_stride_n
-            + kv_head * k_stride_h
-            + offs_k[None, :] * k_stride_k
-        )
-
-        k = tl.load(k_ptrs, mask=mask_n[:, None] & mask_k[None, :], other=0.0).to(tl.float32)
-
-        if QK_DIM >= 16:
-            qk = tl.dot(q, tl.trans(k), out_dtype=tl.float32, input_precision="ieee")
-        else:
-            qk = tl.sum(q[:, None, :] * k[None, :, :], axis=2)
-        qk = qk * scale_f
-
-        causal_limit = offs_m + causal_offset
-        mask_causal = offs_n[None, :] <= causal_limit[:, None]
-        valid = mask_m[:, None] & mask_n[None, :] & mask_causal
-        qk = tl.where(valid, qk, -float("inf"))
-
-        m_i = tl.maximum(m_i, tl.max(qk, axis=1))
-        start_n += BLOCK_SIZE_N
-
-    # Second pass: compute softmax and output
     l_i = tl.zeros((BLOCK_SIZE_M,), dtype=tl.float32)
     acc = tl.zeros((BLOCK_SIZE_M, V_DIM), dtype=tl.float32)
+
     start_n = 0
     while start_n < seq_len_k_v:
         offs_n = start_n + tl.arange(0, BLOCK_SIZE_N)
@@ -133,8 +105,10 @@ def self_attention_kernel(
         k = tl.load(k_ptrs, mask=mask_n[:, None] & mask_k[None, :], other=0.0).to(tl.float32)
         v = tl.load(v_ptrs, mask=mask_n[:, None], other=0.0).to(tl.float32)
 
+        # 因 tl.dot 限制，dim 维必须 >= 16
+        # 为了通过测例 QK_DIM < 16 的情况，改用 tl.sum 代替，正常情况下会出现
         if QK_DIM >= 16:
-            qk = tl.dot(q, tl.trans(k), out_dtype=tl.float32, input_precision="ieee")
+            qk = tl.dot(q, tl.trans(k), out_dtype=tl.float32) # 精度不够可以加上 input_precision="ieee"
         else:
             qk = tl.sum(q[:, None, :] * k[None, :, :], axis=2)
         qk = qk * scale_f
@@ -144,12 +118,16 @@ def self_attention_kernel(
         valid = mask_m[:, None] & mask_n[None, :] & mask_causal
         qk = tl.where(valid, qk, -float("inf"))
 
-        p = tl.exp(qk - m_i[:, None])
-        l_i += tl.sum(p, axis=1)
+        m_new = tl.maximum(m_i, tl.max(qk, axis=1))
+        factor = tl.exp2((m_i - m_new) * LOG2_E)
+        p = tl.exp2((qk - m_new[:, None]) * LOG2_E)
+
+        l_i = l_i * factor + tl.sum(p, axis=1)
         if V_DIM >= 16:
-            acc += tl.dot(p, v, out_dtype=tl.float32, input_precision="ieee")
+            acc = acc * factor[:, None] + tl.dot(p, v, out_dtype=tl.float32) # 精度不够可以加上 input_precision="ieee"
         else:
-            acc += tl.sum(p[:, :, None] * v[None, :, :], axis=1)
+            acc = acc * factor[:, None] + tl.sum(p[:, :, None] * v[None, :, :], axis=1)
+        m_i = m_new
 
         start_n += BLOCK_SIZE_N
 
