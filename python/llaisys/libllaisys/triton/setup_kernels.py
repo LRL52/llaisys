@@ -28,6 +28,62 @@ _FLOAT_DTYPES = {
     DataType.BF16,
 }
 
+# Fixed Triton configs from autotuning on RTX4090 with test/test_infer.py
+_EMBED_CFG = {"BLOCK_D": 256, "num_warps": 8, "num_stages": 3}
+_RMS_CFG = {"BLOCK_SIZE": 1024, "num_warps": 8, "num_stages": 3}
+_ROPE_CFG = {"BLOCK_SIZE": 128, "num_warps": 4, "num_stages": 2}
+_SELF_ATTN_CFG_LONG = {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 16, "num_warps": 4, "num_stages": 5}
+_SELF_ATTN_CFG_SINGLE = {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 16, "num_warps": 4, "num_stages": 2}
+_ARGMAX_CFG = {"BLOCK": 1024, "num_warps": 4, "num_stages": 2}
+
+_ADD_CFG_SMALL = {"BLOCK": 1024, "num_warps": 8, "num_stages": 3}   # n_elements ~= 1536
+_ADD_CFG_LARGE = {"BLOCK": 256, "num_warps": 8, "num_stages": 2}    # n_elements ~= 15360
+
+_SWIGLU_CFG_SMALL = {"BLOCK": 256, "num_warps": 8, "num_stages": 2}   # n_elements ~= 8960
+_SWIGLU_CFG_LARGE = {"BLOCK": 1024, "num_warps": 4, "num_stages": 3}  # n_elements ~= 89600
+
+_LINEAR_DEFAULT = {"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 32, "GROUP_M": 8, "num_warps": 4, "num_stages": 4}
+_LINEAR_CONFIGS = {
+    (10, 1536, 1536): {"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 32, "GROUP_M": 8, "num_warps": 2, "num_stages": 5},
+    (10, 256, 1536): {"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 32, "GROUP_M": 8, "num_warps": 4, "num_stages": 4},
+    (10, 8960, 1536): {"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 32, "GROUP_M": 8, "num_warps": 4, "num_stages": 4},
+    (10, 1536, 8960): {"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 32, "GROUP_M": 8, "num_warps": 2, "num_stages": 5},
+    (1, 151936, 1536): {"BLOCK_M": 128, "BLOCK_N": 64, "BLOCK_K": 32, "GROUP_M": 8, "num_warps": 4, "num_stages": 4},
+    (1, 1536, 1536): {"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 32, "GROUP_M": 8, "num_warps": 4, "num_stages": 4},
+    (1, 256, 1536): {"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 32, "GROUP_M": 8, "num_warps": 2, "num_stages": 5},
+    (1, 8960, 1536): {"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 32, "GROUP_M": 8, "num_warps": 2, "num_stages": 5},
+    (1, 1536, 8960): {"BLOCK_M": 32, "BLOCK_N": 64, "BLOCK_K": 32, "GROUP_M": 8, "num_warps": 2, "num_stages": 5},
+}
+
+
+def _select_add_config(n_elements):
+    if n_elements <= 2048:
+        return _ADD_CFG_SMALL
+    return _ADD_CFG_LARGE
+
+
+def _select_swiglu_config(n_elements):
+    if n_elements <= 20000:
+        return _SWIGLU_CFG_SMALL
+    return _SWIGLU_CFG_LARGE
+
+
+def _select_linear_config(m, n, k):
+    cfg = _LINEAR_CONFIGS.get((m, n, k))
+    if cfg is not None:
+        return cfg
+    if m == 1:
+        return _LINEAR_CONFIGS.get((1, n, k), _LINEAR_DEFAULT)
+    if m <= 32:
+        return _LINEAR_CONFIGS.get((10, n, k), _LINEAR_DEFAULT)
+    return _LINEAR_DEFAULT
+
+
+def _select_self_attn_config(seq_len_q):
+    if seq_len_q <= 1:
+        return _SELF_ATTN_CFG_SINGLE
+    return _SELF_ATTN_CFG_LONG
+
 
 def _numel(shape):
     return math.prod(shape)
@@ -232,8 +288,17 @@ def llaisysAdd(output, input, other):
     b = TritonTensor(other, op_name)
     c = TritonTensor(output, op_name)
 
-    grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK"]),)
-    add_kernel[grid](a, b, c, n_elements)
+    cfg = _select_add_config(n_elements)
+    grid = (triton.cdiv(n_elements, cfg["BLOCK"]),)
+    add_kernel[grid](
+        a,
+        b,
+        c,
+        n_elements,
+        BLOCK=cfg["BLOCK"],
+        num_warps=cfg["num_warps"],
+        num_stages=cfg["num_stages"],
+    )
 
     runtime.device_synchronize()
     return output
@@ -250,7 +315,8 @@ def llaisysArgmax(max_idx, max_val, vals):
     runtime = RuntimeAPI(DeviceType.NVIDIA)
     runtime.set_device(vals.device_id())
 
-    block = 1024
+    cfg = _ARGMAX_CFG
+    block = cfg["BLOCK"]
     num_blocks = triton.cdiv(n_elements, block)
 
     vals_t = TritonTensor(vals, op_name)
@@ -258,7 +324,15 @@ def llaisysArgmax(max_idx, max_val, vals):
     max_idx_t = TritonTensor(max_idx, op_name)
 
     if num_blocks == 1:
-        argmax_stage1_kernel[(1,)](vals_t, max_val_t, max_idx_t, n_elements)
+        argmax_stage1_kernel[(1,)](
+            vals_t,
+            max_val_t,
+            max_idx_t,
+            n_elements,
+            BLOCK=cfg["BLOCK"],
+            num_warps=cfg["num_warps"],
+            num_stages=cfg["num_stages"],
+        )
         runtime.device_synchronize()
         return max_idx, max_val
 
@@ -270,6 +344,9 @@ def llaisysArgmax(max_idx, max_val, vals):
         TritonTensor(tmp_val, op_name),
         TritonTensor(tmp_idx, op_name),
         n_elements,
+        BLOCK=cfg["BLOCK"],
+        num_warps=cfg["num_warps"],
+        num_stages=cfg["num_stages"],
     )
 
     cur_vals = tmp_val
@@ -290,6 +367,9 @@ def llaisysArgmax(max_idx, max_val, vals):
             TritonTensor(out_val, op_name),
             TritonTensor(out_idx, op_name),
             cur_n,
+            BLOCK=cfg["BLOCK"],
+            num_warps=cfg["num_warps"],
+            num_stages=cfg["num_stages"],
         )
         cur_vals, cur_idx, cur_n = out_val, out_idx, next_n
 
@@ -313,8 +393,17 @@ def llaisysEmbedding(out, index, weight):
     idx_t = TritonTensor(index, op_name)
     weight_t = TritonTensor(weight, op_name)
 
-    grid = lambda meta: (n_rows, triton.cdiv(emb_dim, meta["BLOCK_D"]))
-    embedding_kernel[grid](out_t, idx_t, weight_t, emb_dim)
+    cfg = _EMBED_CFG
+    grid = (n_rows, triton.cdiv(emb_dim, cfg["BLOCK_D"]))
+    embedding_kernel[grid](
+        out_t,
+        idx_t,
+        weight_t,
+        emb_dim,
+        BLOCK_D=cfg["BLOCK_D"],
+        num_warps=cfg["num_warps"],
+        num_stages=cfg["num_stages"],
+    )
 
     runtime.device_synchronize()
     return out
@@ -350,7 +439,8 @@ def llaisysLinear(out, inp, weight, bias):
     stride_bn, stride_bk = weight.strides()
     stride_cm, stride_cn = out.strides()
 
-    grid = lambda meta: (triton.cdiv(m, meta["BLOCK_M"]) * triton.cdiv(n, meta["BLOCK_N"]),)
+    cfg = _select_linear_config(m, n, k)
+    grid = (triton.cdiv(m, cfg["BLOCK_M"]) * triton.cdiv(n, cfg["BLOCK_N"]),)
     linear_kernel[grid](
         a,
         b,
@@ -367,6 +457,12 @@ def llaisysLinear(out, inp, weight, bias):
         stride_cn,
         stride_bias,
         HAS_BIAS=has_bias,
+        BLOCK_M=cfg["BLOCK_M"],
+        BLOCK_N=cfg["BLOCK_N"],
+        BLOCK_K=cfg["BLOCK_K"],
+        GROUP_M=cfg["GROUP_M"],
+        num_warps=cfg["num_warps"],
+        num_stages=cfg["num_stages"],
     )
 
     runtime.device_synchronize()
@@ -393,6 +489,7 @@ def llaisysRmsNorm(out, inp, weight, eps):
     stride_om, stride_on = out.strides()
     stride_w = weight.strides()[0]
 
+    cfg = _RMS_CFG
     grid = (n_rows,)
     rms_norm_kernel[grid](
         x,
@@ -405,6 +502,9 @@ def llaisysRmsNorm(out, inp, weight, eps):
         stride_on,
         eps,
         N_COLS=n_cols,
+        BLOCK_SIZE=cfg["BLOCK_SIZE"],
+        num_warps=cfg["num_warps"],
+        num_stages=cfg["num_stages"],
     )
 
     runtime.device_synchronize()
@@ -429,9 +529,12 @@ def llaisysROPE(out, inp, pos_ids, theta):
     stride_xs, stride_xh, stride_xd = inp.strides()
     stride_os, stride_oh, stride_od = out.strides()
     stride_pos = pos_ids.strides()[0]
+    
+    # Precompute log2(theta) on host for accuracy and avoid device log.
+    log2_theta = math.log2(theta)
 
-    grid = lambda meta: (seq_len, n_heads, triton.cdiv(head_dim // 2, meta["BLOCK_SIZE"]))
-
+    cfg = _ROPE_CFG
+    grid = (seq_len, n_heads, triton.cdiv(head_dim // 2, cfg["BLOCK_SIZE"]))
     rope_kernel[grid](
         x,
         y,
@@ -443,8 +546,11 @@ def llaisysROPE(out, inp, pos_ids, theta):
         stride_oh,
         stride_od,
         stride_pos,
-        theta,
+        log2_theta,
         N_COLS=head_dim,
+        BLOCK_SIZE=cfg["BLOCK_SIZE"],
+        num_warps=cfg["num_warps"],
+        num_stages=cfg["num_stages"],
     )
 
     runtime.device_synchronize()
@@ -476,7 +582,8 @@ def llaisysSelfAttention(attn_val, q, k, v, scale):
 
     group_size = nh // nkvh
 
-    grid = lambda meta: (triton.cdiv(qlen, meta["BLOCK_SIZE_M"]), nh)
+    cfg = _select_self_attn_config(qlen)
+    grid = (triton.cdiv(qlen, cfg["BLOCK_SIZE_M"]), nh)
 
     self_attention_kernel[grid](
         q_t,
@@ -501,6 +608,10 @@ def llaisysSelfAttention(attn_val, q, k, v, scale):
         scale,
         QK_DIM=qkd,
         V_DIM=vd,
+        BLOCK_SIZE_M=cfg["BLOCK_SIZE_M"],
+        BLOCK_SIZE_N=cfg["BLOCK_SIZE_N"],
+        num_warps=cfg["num_warps"],
+        num_stages=cfg["num_stages"],
     )
 
     runtime.device_synchronize()
@@ -522,8 +633,17 @@ def llaisysSwiGLU(out, gate, up):
     up_t = TritonTensor(up, op_name)
     out_t = TritonTensor(out, op_name)
 
-    grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK"]),)
-    swiglu_kernel[grid](gate_t, up_t, out_t, n_elements)
+    cfg = _select_swiglu_config(n_elements)
+    grid = (triton.cdiv(n_elements, cfg["BLOCK"]),)
+    swiglu_kernel[grid](
+        gate_t,
+        up_t,
+        out_t,
+        n_elements,
+        BLOCK=cfg["BLOCK"],
+        num_warps=cfg["num_warps"],
+        num_stages=cfg["num_stages"],
+    )
 
     runtime.device_synchronize()
     return out

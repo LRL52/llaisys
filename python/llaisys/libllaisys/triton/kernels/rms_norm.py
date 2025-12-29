@@ -2,16 +2,17 @@ import triton
 import triton.language as tl
 
 
-@triton.autotune(
-    configs=[
-        triton.Config({"BLOCK_SIZE": 128}, num_warps=4, num_stages=2),
-        triton.Config({"BLOCK_SIZE": 256}, num_warps=4, num_stages=2),
-        triton.Config({"BLOCK_SIZE": 256}, num_warps=8, num_stages=2),
-        triton.Config({"BLOCK_SIZE": 512}, num_warps=8, num_stages=2),
-        triton.Config({"BLOCK_SIZE": 1024}, num_warps=8, num_stages=3),
-    ],
-    key=["N_COLS"],
-)
+# Autotune disabled; using fixed configs in setup_kernels.py
+# @triton.autotune(
+#     configs=[
+#         triton.Config({"BLOCK_SIZE": 128}, num_warps=4, num_stages=2),
+#         triton.Config({"BLOCK_SIZE": 256}, num_warps=4, num_stages=2),
+#         triton.Config({"BLOCK_SIZE": 256}, num_warps=8, num_stages=2),
+#         triton.Config({"BLOCK_SIZE": 512}, num_warps=8, num_stages=2),
+#         triton.Config({"BLOCK_SIZE": 1024}, num_warps=8, num_stages=3),
+#     ],
+#     key=["N_COLS"],
+# )
 @triton.jit
 def rms_norm_kernel(
     x_ptr,

@@ -15,7 +15,8 @@ def _matmul_configs():
     ]
 
 
-@triton.autotune(configs=_matmul_configs(), key=["M", "N", "K"])
+# Autotune disabled; using fixed configs in setup_kernels.py
+# @triton.autotune(configs=_matmul_configs(), key=["M", "N", "K"])
 @triton.jit
 def linear_kernel(
     a_ptr,

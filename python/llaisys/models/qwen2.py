@@ -277,30 +277,6 @@ class Qwen2:
         t.load(arr.ctypes.data)
         return t
 
-    def _copy_tensor(self, dst: Tensor, src: Tensor):
-        numel = 1
-        for dim in src.shape():
-            numel *= dim
-        bytes_ = numel * self._element_size(src.dtype())
-        kind = MemcpyKind.D2D if self._device == DeviceType.NVIDIA else MemcpyKind.H2H
-        self._runtime.memcpy_sync(dst.data_ptr(), src.data_ptr(), bytes_, kind)
-
-    def _element_size(self, dtype: DataType) -> int:
-        if dtype == DataType.F16:
-            return 2
-        if dtype == DataType.BF16:
-            return 2
-        if dtype == DataType.F32:
-            return 4
-        if dtype == DataType.I64:
-            return 8
-        raise ValueError(f"Unsupported dtype size: {dtype}")
-
-    def _add(self, a: Tensor, b: Tensor) -> Tensor:
-        out = Tensor(a.shape(), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
-        Ops.add(out, a, b)
-        return out
-
     def _forward(self, token_ids: Sequence[int], start_pos: int) -> Tensor:
         seq_len = len(token_ids)
         hs = int(self._meta.hs)
@@ -336,8 +312,8 @@ class Qwen2:
 
             k_cache_slice = self.k_cache[layer].slice(0, start_pos, start_pos + seq_len)
             v_cache_slice = self.v_cache[layer].slice(0, start_pos, start_pos + seq_len)
-            self._copy_tensor(k_cache_slice, k)
-            self._copy_tensor(v_cache_slice, v)
+            k_cache_slice.load(k.data_ptr())
+            v_cache_slice.load(v.data_ptr())
 
             total_len = start_pos + seq_len
             k_view = self.k_cache[layer].slice(0, 0, total_len)
@@ -349,7 +325,7 @@ class Qwen2:
             attn2 = attn.view(seq_len, hs)
             attn_out = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
             Ops.linear(attn_out, attn2, self.attn_o_w[layer], None)
-            x = self._add(x, attn_out)
+            Ops.add(x, x, attn_out)
 
             x2 = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
             Ops.rms_norm(x2, x, self.mlp_norm_w[layer], self._meta.epsilon)
@@ -364,7 +340,7 @@ class Qwen2:
 
             down = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
             Ops.linear(down, mlp, self.mlp_down_w[layer], None)
-            x = self._add(x, down)
+            Ops.add(x, x, down)
 
         x_norm = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
         Ops.rms_norm(x_norm, x, self.out_norm_w, self._meta.epsilon)

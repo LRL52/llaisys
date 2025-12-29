@@ -2,17 +2,18 @@ import triton
 import triton.language as tl
 
 
-@triton.autotune(
-    configs=[
-        triton.Config({"BLOCK_D": 64}, num_warps=4, num_stages=2),
-        triton.Config({"BLOCK_D": 128}, num_warps=4, num_stages=2),
-        triton.Config({"BLOCK_D": 128}, num_warps=8, num_stages=2),
-        triton.Config({"BLOCK_D": 256}, num_warps=4, num_stages=2),
-        triton.Config({"BLOCK_D": 256}, num_warps=8, num_stages=3),
-        triton.Config({"BLOCK_D": 512}, num_warps=8, num_stages=3),
-    ],
-    key=["emb_dim"],
-)
+# Autotune disabled; using fixed configs in setup_kernels.py
+# @triton.autotune(
+#     configs=[
+#         triton.Config({"BLOCK_D": 64}, num_warps=4, num_stages=2),
+#         triton.Config({"BLOCK_D": 128}, num_warps=4, num_stages=2),
+#         triton.Config({"BLOCK_D": 128}, num_warps=8, num_stages=2),
+#         triton.Config({"BLOCK_D": 256}, num_warps=4, num_stages=2),
+#         triton.Config({"BLOCK_D": 256}, num_warps=8, num_stages=3),
+#         triton.Config({"BLOCK_D": 512}, num_warps=8, num_stages=3),
+#     ],
+#     key=["emb_dim"],
+# )
 @triton.jit
 def embedding_kernel(out_ptr, idx_ptr, weight_ptr, emb_dim, BLOCK_D: tl.constexpr):
     pid_row = tl.program_id(0)

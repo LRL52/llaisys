@@ -13,24 +13,25 @@ def _attn_configs():
         triton.Config({"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 128}, num_warps=8, num_stages=4),
     ]
 
-# def _attn_configs():
-#     return [
-#         triton.Config(
-#             {"BLOCK_SIZE_M": block_size_m, "BLOCK_SIZE_N": block_size_n},
-#             num_stages=num_stages,
-#             num_warps=num_warps,
-#         )
-#         for block_size_m, block_size_n, num_stages, num_warps in itertools.product(
-#             # (16, 32, 64, 128, 256), (16, 32, 64, 128), (2, 3, 4, 5), (4, 8, 16)
-#             (128,), (128,), (3, 4), (4, 8)
-#         )
-#     ]
+def _attn_configs():
+    return [
+        triton.Config(
+            {"BLOCK_SIZE_M": block_size_m, "BLOCK_SIZE_N": block_size_n},
+            num_stages=num_stages,
+            num_warps=num_warps,
+        )
+        for block_size_m, block_size_n, num_stages, num_warps in itertools.product(
+            # (16, 32, 64, 128, 256), (16, 32, 64, 128), (2, 3, 4, 5), (4, 8, 16)
+            (16, 32), (16, 32), (2, 3, 4, 5), (4, 8, 16)
+        )
+    ]
 
-@triton.autotune(
-    configs=_attn_configs(),
-    # key=["QK_DIM", "V_DIM", "seq_len_q", "seq_len_k_v"],
-    key=["QK_DIM", "V_DIM"],
-)
+# Autotune disabled; using fixed configs in setup_kernels.py
+# @triton.autotune(
+#     configs=_attn_configs(),
+#     # key=["QK_DIM", "V_DIM", "seq_len_q", "seq_len_k_v"],
+#     key=["QK_DIM", "V_DIM", "seq_len_q"],
+# )
 @triton.jit
 def self_attention_kernel(
     q_ptr,

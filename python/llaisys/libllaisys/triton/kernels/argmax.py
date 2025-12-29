@@ -13,7 +13,8 @@ _ARGMAX_CONFIGS = [
 ]
 
 
-@triton.autotune(configs=_ARGMAX_CONFIGS, key=["n_elements"])
+# Autotune disabled; using fixed configs in setup_kernels.py
+# @triton.autotune(configs=_ARGMAX_CONFIGS, key=["n_elements"])
 @triton.jit
 def argmax_stage1_kernel(x_ptr, out_val_ptr, out_idx_ptr, n_elements, BLOCK: tl.constexpr):
     pid = tl.program_id(0)
@@ -26,7 +27,8 @@ def argmax_stage1_kernel(x_ptr, out_val_ptr, out_idx_ptr, n_elements, BLOCK: tl.
     tl.store(out_idx_ptr + pid, max_idx)
 
 
-@triton.autotune(configs=_ARGMAX_CONFIGS, key=["n_elements"])
+# Autotune disabled; using fixed configs in setup_kernels.py
+# @triton.autotune(configs=_ARGMAX_CONFIGS, key=["n_elements"])
 @triton.jit
 def argmax_stageN_kernel(val_ptr, idx_ptr, out_val_ptr, out_idx_ptr, n_elements, BLOCK: tl.constexpr):
     pid = tl.program_id(0)
