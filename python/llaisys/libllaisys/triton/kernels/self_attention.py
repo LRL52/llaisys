@@ -22,7 +22,7 @@ def _attn_configs():
         )
         for block_size_m, block_size_n, num_stages, num_warps in itertools.product(
             # (16, 32, 64, 128, 256), (16, 32, 64, 128), (2, 3, 4, 5), (4, 8, 16)
-            (16, 32), (16, 32), (2, 3, 4, 5), (4, 8, 16)
+            (16, 32, 64), (16, 32, 64), (2, 3, 4, 5), (4, 8, 16)
         )
     ]
 
@@ -73,7 +73,7 @@ def self_attention_kernel(
         + pid_h * q_stride_h
         + offs_k[None, :] * q_stride_k
     )
-    q = tl.load(q_ptrs, mask=mask_m[:, None] & mask_k[None, :], other=0.0).to(tl.float32)
+    q = tl.load(q_ptrs, mask=mask_m[:, None] & mask_k[None, :], other=0.0)
 
     kv_head = pid_h // group_size
     scale_f = tl.full((), scale, tl.float32)
@@ -103,15 +103,17 @@ def self_attention_kernel(
             + tl.arange(0, V_DIM)[None, :] * v_stride_k
         )
 
-        k = tl.load(k_ptrs, mask=mask_n[:, None] & mask_k[None, :], other=0.0).to(tl.float32)
-        v = tl.load(v_ptrs, mask=mask_n[:, None], other=0.0).to(tl.float32)
+        k = tl.load(k_ptrs, mask=mask_n[:, None] & mask_k[None, :], other=0.0)
+        v = tl.load(v_ptrs, mask=mask_n[:, None], other=0.0)
 
         # 因 tl.dot 限制，dim 维必须 >= 16
         # 为了通过测例 QK_DIM < 16 的情况，改用 tl.sum 代替，正常情况下会出现
         if QK_DIM >= 16:
             qk = tl.dot(q, tl.trans(k), out_dtype=tl.float32) # 精度不够可以加上 input_precision="ieee"
         else:
-            qk = tl.sum(q[:, None, :] * k[None, :, :], axis=2)
+            q_f32 = q.to(tl.float32)
+            k_f32 = k.to(tl.float32)
+            qk = tl.sum(q_f32[:, None, :] * k_f32[None, :, :], axis=2)
         qk = qk * scale_f
 
         causal_limit = offs_m + causal_offset
@@ -125,9 +127,11 @@ def self_attention_kernel(
 
         l_i = l_i * factor + tl.sum(p, axis=1)
         if V_DIM >= 16:
-            acc = acc * factor[:, None] + tl.dot(p, v, out_dtype=tl.float32) # 精度不够可以加上 input_precision="ieee"
+            p_cast = p.to(v.dtype)
+            acc = acc * factor[:, None] + tl.dot(p_cast, v, out_dtype=tl.float32) # 精度不够可以加上 input_precision="ieee"
         else:
-            acc = acc * factor[:, None] + tl.sum(p[:, :, None] * v[None, :, :], axis=1)
+            v_f32 = v.to(tl.float32)
+            acc = acc * factor[:, None] + tl.sum(p[:, :, None] * v_f32[None, :, :], axis=1)
         m_i = m_new
 
         start_n += BLOCK_SIZE_N

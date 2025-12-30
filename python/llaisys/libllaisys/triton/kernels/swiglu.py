@@ -1,3 +1,4 @@
+import itertools
 import triton
 import triton.language as tl
 
@@ -14,6 +15,16 @@ import triton.language as tl
 #     ],
 #     key=["n_elements"],
 # )
+_SWIGLU_CONFIGS = [
+    triton.Config({"BLOCK": block}, num_warps=warps, num_stages=stages)
+    for block, warps, stages in itertools.product(
+        (16, 32, 64, 128, 256, 512, 1024, 2048, 4096),
+        (4, 8, 16),
+        (2, 3, 4, 5),
+    )
+]
+# Autotune disabled; using fixed configs in setup_kernels.py
+# @triton.autotune(configs=_SWIGLU_CONFIGS, key=["n_elements"])
 @triton.jit
 def swiglu_kernel(gate_ptr, up_ptr, out_ptr, n_elements, BLOCK: tl.constexpr):
     pid = tl.program_id(0)

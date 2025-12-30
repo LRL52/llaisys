@@ -1,3 +1,4 @@
+import itertools
 import triton
 import triton.language as tl
 
@@ -13,6 +14,16 @@ import triton.language as tl
 #     ],
 #     key=["N_COLS"],
 # )
+_RMS_CONFIGS = [
+    triton.Config({"BLOCK_SIZE": block}, num_warps=warps, num_stages=stages)
+    for block, warps, stages in itertools.product(
+        (64, 128, 256, 512, 1024, 2048, 4096),
+        (4, 8, 16),
+        (2, 3, 4, 5),
+    )
+]
+# Autotune disabled; using fixed configs in setup_kernels.py
+# @triton.autotune(configs=_RMS_CONFIGS, key=["N_COLS"])
 @triton.jit
 def rms_norm_kernel(
     x_ptr,

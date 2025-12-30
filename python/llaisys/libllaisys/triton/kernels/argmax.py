@@ -1,15 +1,25 @@
+import itertools
 import triton
 import triton.language as tl
 
 
+# _ARGMAX_BLOCK = 1024
+# _ARGMAX_CONFIGS = [
+#     triton.Config({"BLOCK": _ARGMAX_BLOCK}, num_warps=4, num_stages=2),
+#     triton.Config({"BLOCK": _ARGMAX_BLOCK}, num_warps=4, num_stages=3),
+#     triton.Config({"BLOCK": _ARGMAX_BLOCK}, num_warps=4, num_stages=4),
+#     triton.Config({"BLOCK": _ARGMAX_BLOCK}, num_warps=8, num_stages=2),
+#     triton.Config({"BLOCK": _ARGMAX_BLOCK}, num_warps=8, num_stages=3),
+#     triton.Config({"BLOCK": _ARGMAX_BLOCK}, num_warps=8, num_stages=4),
+# ]
 _ARGMAX_BLOCK = 1024
 _ARGMAX_CONFIGS = [
-    triton.Config({"BLOCK": _ARGMAX_BLOCK}, num_warps=4, num_stages=2),
-    triton.Config({"BLOCK": _ARGMAX_BLOCK}, num_warps=4, num_stages=3),
-    triton.Config({"BLOCK": _ARGMAX_BLOCK}, num_warps=4, num_stages=4),
-    triton.Config({"BLOCK": _ARGMAX_BLOCK}, num_warps=8, num_stages=2),
-    triton.Config({"BLOCK": _ARGMAX_BLOCK}, num_warps=8, num_stages=3),
-    triton.Config({"BLOCK": _ARGMAX_BLOCK}, num_warps=8, num_stages=4),
+    triton.Config({"BLOCK": block}, num_warps=warps, num_stages=stages)
+    for block, warps, stages in itertools.product(
+        (_ARGMAX_BLOCK,),
+        (4, 8, 16),
+        (2, 3, 4, 5),
+    )
 ]
 
 
