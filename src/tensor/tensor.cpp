@@ -140,6 +140,15 @@ tensor_t Tensor::create(const std::vector<size_t> &shape,
     }
 }
 
+tensor_t Tensor::createIntTensor(const int64_t *data, size_t len, llaisysDeviceType_t device_type, int device) {
+    std::vector<size_t> shape = {len};
+    auto t = create(shape, LLAISYS_DTYPE_I64, device_type, device);
+    if (len > 0) {
+        t->load(data);
+    }
+    return t;
+}
+
 std::byte *Tensor::data() {
     return _storage->memory() + _offset;
 }
@@ -341,6 +350,16 @@ void Tensor::load(const void *src_) {
         core::context().runtime().api()->memcpy_sync(this->data(), src_, bytes, LLAISYS_MEMCPY_H2H);
     } else {
         core::context().runtime().api()->memcpy_sync(this->data(), src_, bytes, LLAISYS_MEMCPY_H2D);
+    }
+}
+
+void Tensor::loadFromDevice(const void *src_) {
+    size_t bytes = this->numel() * this->elementSize();
+    core::context().setDevice(this->deviceType(), this->deviceId());
+    if (this->deviceType() == LLAISYS_DEVICE_CPU) {
+        core::context().runtime().api()->memcpy_sync(this->data(), src_, bytes, LLAISYS_MEMCPY_H2H);
+    } else {
+        core::context().runtime().api()->memcpy_sync(this->data(), src_, bytes, LLAISYS_MEMCPY_D2D);
     }
 }
 

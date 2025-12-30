@@ -2,6 +2,7 @@
 #define LLAISYS_TENSOR_H
 
 #include "../llaisys.h"
+#include <stdint.h>
 
 __C {
     typedef struct LlaisysTensor *llaisysTensor_t;
@@ -48,6 +49,16 @@ __C {
     __export void tensorLoad(
         llaisysTensor_t tensor,
         const void *data);
+
+    __export void tensorLoadFromDevice(
+        llaisysTensor_t tensor,
+        const void *data);
+
+    __export llaisysTensor_t tensorCreateI64(
+        const int64_t *data,
+        size_t len,
+        llaisysDeviceType_t device_type,
+        int device_id);
 
     __export llaisysTensor_t tensorView(
         llaisysTensor_t tensor,

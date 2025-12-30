@@ -9,6 +9,7 @@ from .kernels.add import add_kernel
 from .kernels.argmax import argmax_stage1_kernel, argmax_stageN_kernel
 from .kernels.embedding import embedding_kernel
 from .kernels.linear import linear_kernel
+from .kernels.qkv import qkv_kernel
 from .kernels.rms_norm import rms_norm_kernel
 from .kernels.rope import rope_kernel
 from .kernels.self_attention import self_attention_kernel
@@ -118,6 +119,11 @@ def _select_linear_config(m, n, k):
     if m <= 32:
         return _LINEAR_CONFIGS.get((10, n, k), _LINEAR_DEFAULT)
     return _LINEAR_DEFAULT
+
+
+def _select_qkv_config(m, n_q, n_k, k):
+    n_max = max(n_q, n_k)
+    return _select_linear_config(m, n_max, k)
 
 
 def _select_self_attn_config(seq_len_q):
@@ -253,6 +259,40 @@ def _validate_linear_inputs(op_name, out, inp, weight, bias):
     if bias is not None:
         _require_ndim(op_name, bias, 1)
         _require(bias.shape()[0] == weight.shape()[0], f"{op_name} requires bias.shape[0] == weight.shape[0]")
+
+
+def _validate_qkv_inputs(op_name, q, k, v, inp, wq, bq, wk, bk, wv, bv):
+    _require_nvidia(op_name, q, k, v, inp, wq, wk, wv, bq, bk, bv)
+    _require_same_device(op_name, q, k, v, inp, wq, wk, wv, bq, bk, bv)
+    _require_contiguous(op_name, q, k, v, inp, wq, wk, wv, bq, bk, bv)
+    _require_ndim(op_name, q, 2)
+    _require_ndim(op_name, k, 2)
+    _require_ndim(op_name, v, 2)
+    _require_ndim(op_name, inp, 2)
+    _require_ndim(op_name, wq, 2)
+    _require_ndim(op_name, wk, 2)
+    _require_ndim(op_name, wv, 2)
+    _require_float_dtype(op_name, q, k, v, inp, wq, wk, wv)
+    _require_same_dtype(op_name, q, k, v, inp, wq, wk, wv)
+
+    _require(q.shape()[0] == inp.shape()[0], f"{op_name} requires q.shape[0] == inp.shape[0]")
+    _require(k.shape()[0] == inp.shape()[0], f"{op_name} requires k.shape[0] == inp.shape[0]")
+    _require(v.shape()[0] == inp.shape()[0], f"{op_name} requires v.shape[0] == inp.shape[0]")
+    _require(wq.shape()[1] == inp.shape()[1], f"{op_name} requires wq.shape[1] == inp.shape[1]")
+    _require(wk.shape()[1] == inp.shape()[1], f"{op_name} requires wk.shape[1] == inp.shape[1]")
+    _require(wv.shape()[1] == inp.shape()[1], f"{op_name} requires wv.shape[1] == inp.shape[1]")
+    _require(q.shape()[1] == wq.shape()[0], f"{op_name} requires q.shape[1] == wq.shape[0]")
+    _require(k.shape()[1] == wk.shape()[0], f"{op_name} requires k.shape[1] == wk.shape[0]")
+    _require(v.shape()[1] == wv.shape()[0], f"{op_name} requires v.shape[1] == wv.shape[0]")
+    if bq is not None:
+        _require_ndim(op_name, bq, 1)
+        _require(bq.shape()[0] == wq.shape()[0], f"{op_name} requires bq.shape[0] == wq.shape[0]")
+    if bk is not None:
+        _require_ndim(op_name, bk, 1)
+        _require(bk.shape()[0] == wk.shape()[0], f"{op_name} requires bk.shape[0] == wk.shape[0]")
+    if bv is not None:
+        _require_ndim(op_name, bv, 1)
+        _require(bv.shape()[0] == wv.shape()[0], f"{op_name} requires bv.shape[0] == wv.shape[0]")
 
 
 def _validate_rms_norm_inputs(op_name, out, inp, weight):
@@ -518,6 +558,96 @@ def llaisysLinear(out, inp, weight, bias):
     _maybe_sync(runtime)
     _profile_end(op_name, t0)
     return out
+
+
+def llaisysQKV(q, k, v, inp, wq, bq, wk, bk, wv, bv):
+    op_name = "Triton qkv"
+    _validate_qkv_inputs(op_name, q, k, v, inp, wq, bq, wk, bk, wv, bv)
+
+    m = inp.shape()[0]
+    kdim = inp.shape()[1]
+    n_q = q.shape()[1]
+    n_k = k.shape()[1]
+    if m == 0 or kdim == 0 or n_q == 0 or n_k == 0:
+        return q, k, v
+
+    runtime = RuntimeAPI(DeviceType.NVIDIA)
+    runtime.set_device(inp.device_id())
+
+    a = TritonTensor(inp, op_name)
+    wq_t = TritonTensor(wq, op_name)
+    wk_t = TritonTensor(wk, op_name)
+    wv_t = TritonTensor(wv, op_name)
+    q_t = TritonTensor(q, op_name)
+    k_t = TritonTensor(k, op_name)
+    v_t = TritonTensor(v, op_name)
+
+    bq_t = TritonTensor(bq, op_name) if bq is not None else q_t
+    bk_t = TritonTensor(bk, op_name) if bk is not None else k_t
+    bv_t = TritonTensor(bv, op_name) if bv is not None else v_t
+
+    stride_am, stride_ak = inp.strides()
+    stride_wqn, stride_wqk = wq.strides()
+    stride_wkn, stride_wkk = wk.strides()
+    stride_wvn, stride_wvk = wv.strides()
+    stride_qm, stride_qn = q.strides()
+    stride_km, stride_kn = k.strides()
+    stride_vm, stride_vn = v.strides()
+
+    stride_bq = bq.strides()[0] if bq is not None else 0
+    stride_bk = bk.strides()[0] if bk is not None else 0
+    stride_bv = bv.strides()[0] if bv is not None else 0
+
+    cfg = _select_qkv_config(m, n_q, n_k, kdim)
+
+    grid = (triton.cdiv(m, cfg["BLOCK_M"]) * triton.cdiv(max(n_q, n_k), cfg["BLOCK_N"]),)
+    t0 = _profile_begin()
+    qkv_kernel[grid](
+        a,
+        wq_t,
+        wk_t,
+        wv_t,
+        bq_t,
+        bk_t,
+        bv_t,
+        q_t,
+        k_t,
+        v_t,
+        m,
+        n_q,
+        n_k,
+        kdim,
+        stride_am,
+        stride_ak,
+        stride_wqn,
+        stride_wqk,
+        stride_wkn,
+        stride_wkk,
+        stride_wvn,
+        stride_wvk,
+        stride_qm,
+        stride_qn,
+        stride_km,
+        stride_kn,
+        stride_vm,
+        stride_vn,
+        stride_bq,
+        stride_bk,
+        stride_bv,
+        HAS_BIAS_Q=bq is not None,
+        HAS_BIAS_K=bk is not None,
+        HAS_BIAS_V=bv is not None,
+        BLOCK_M=cfg["BLOCK_M"],
+        BLOCK_N=cfg["BLOCK_N"],
+        BLOCK_K=cfg["BLOCK_K"],
+        GROUP_M=cfg["GROUP_M"],
+        num_warps=cfg["num_warps"],
+        num_stages=cfg["num_stages"],
+    )
+
+    _maybe_sync(runtime)
+    _profile_end(op_name, t0)
+    return q, k, v
 
 
 def llaisysRmsNorm(out, inp, weight, eps):

@@ -8,7 +8,7 @@ from .libllaisys import (
     llaisysDataType_t,
     DataType,
 )
-from ctypes import c_size_t, c_int, c_ssize_t, c_void_p
+from ctypes import c_size_t, c_int, c_ssize_t, c_void_p, c_int64
 
 
 class Tensor:
@@ -76,6 +76,17 @@ class Tensor:
 
     def load(self, data: c_void_p):
         LIB_LLAISYS.tensorLoad(self._tensor, data)
+
+    def load_from_device(self, data: c_void_p):
+        LIB_LLAISYS.tensorLoadFromDevice(self._tensor, data)
+
+    @staticmethod
+    def from_ints(data: Sequence[int], device: DeviceType = DeviceType.CPU, device_id: int = 0):
+        length = len(data)
+        if length == 0:
+            raise ValueError("from_ints requires at least one element")
+        arr = (c_int64 * length)(*data)
+        return Tensor(tensor=LIB_LLAISYS.tensorCreateI64(arr, c_size_t(length), llaisysDeviceType_t(device), c_int(device_id)), owning=True)
 
     def is_contiguous(self) -> bool:
         return bool(LIB_LLAISYS.tensorIsContiguous(self._tensor))

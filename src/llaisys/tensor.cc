@@ -71,6 +71,20 @@ __C {
         tensor->tensor->load(data);
     }
 
+    void tensorLoadFromDevice(
+        llaisysTensor_t tensor,
+        const void *data) {
+        tensor->tensor->loadFromDevice(data);
+    }
+
+    llaisysTensor_t tensorCreateI64(
+        const int64_t *data,
+        size_t len,
+        llaisysDeviceType_t device_type,
+        int device_id) {
+        return new LlaisysTensor{llaisys::Tensor::createIntTensor(data, len, device_type, device_id)};
+    }
+
     llaisysTensor_t tensorView(
         llaisysTensor_t tensor,
         size_t * shape,

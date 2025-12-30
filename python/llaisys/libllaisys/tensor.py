@@ -1,4 +1,4 @@
-from ctypes import POINTER, c_uint8, c_void_p, c_size_t, c_ssize_t, c_int
+from ctypes import POINTER, c_uint8, c_void_p, c_size_t, c_ssize_t, c_int, c_int64
 from .llaisys_types import llaisysDataType_t, llaisysDeviceType_t
 
 # Handle type
@@ -58,6 +58,14 @@ def load_tensor(lib):
     # Function: tensorLoad
     lib.tensorLoad.argtypes = [llaisysTensor_t, c_void_p]
     lib.tensorLoad.restype = None
+
+    # Function: tensorLoadFromDevice
+    lib.tensorLoadFromDevice.argtypes = [llaisysTensor_t, c_void_p]
+    lib.tensorLoadFromDevice.restype = None
+
+    # Function: tensorCreateI64
+    lib.tensorCreateI64.argtypes = [POINTER(c_int64), c_size_t, llaisysDeviceType_t, c_int]
+    lib.tensorCreateI64.restype = llaisysTensor_t
 
     # Function: tensorView(llaisysTensor_t tensor, size_t *shape);
     lib.tensorView.argtypes = [llaisysTensor_t, POINTER(c_size_t), c_size_t]

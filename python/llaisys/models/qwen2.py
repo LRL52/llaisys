@@ -8,8 +8,6 @@ import math
 import mmap
 import struct
 
-import numpy as np
-
 from ..libllaisys import LIB_LLAISYS, DeviceType, DataType, MemcpyKind, llaisysDeviceType_t
 from ..libllaisys.qwen2 import LlaisysQwen2Meta, LlaisysQwen2Weights
 from ..runtime import RuntimeAPI
@@ -56,6 +54,7 @@ class Qwen2:
         # Wrap weights and caches as non-owning tensors
         self._wrap_weights()
         self._wrap_caches()
+        self._layer_buffers = {}
 
         # Load weights from safetensors
         self._load_weights(model_path)
@@ -108,6 +107,8 @@ class Qwen2:
                 self._runtime.device_synchronize()
             except Exception:
                 pass
+            if hasattr(self, "_layer_buffers"):
+                self._layer_buffers.clear()
             LIB_LLAISYS.llaisysQwen2ModelDestroy(self._model)
             self._model = None
         self._closed = True
@@ -271,11 +272,34 @@ class Qwen2:
                 finally:
                     mm.close()
 
-    def _create_int_tensor(self, data: List[int]):
-        arr = np.array(data, dtype=np.int64)
-        t = Tensor(arr.shape, dtype=DataType.I64, device=self._device, device_id=self._device_id)
-        t.load(arr.ctypes.data)
-        return t
+    def _get_layer_buffers(self, seq_len: int):
+        buf = self._layer_buffers.get(seq_len)
+        if buf is not None:
+            return buf
+
+        hs = int(self._meta.hs)
+        nh = int(self._meta.nh)
+        nkvh = int(self._meta.nkvh)
+        dh = int(self._meta.dh)
+        di = int(self._meta.di)
+        dtype = self._meta.dtype
+
+        buf = {
+            "x1": Tensor((seq_len, hs), dtype=dtype, device=self._device, device_id=self._device_id),
+            "q": Tensor((seq_len, hs), dtype=dtype, device=self._device, device_id=self._device_id),
+            "k": Tensor((seq_len, nkvh * dh), dtype=dtype, device=self._device, device_id=self._device_id),
+            "v": Tensor((seq_len, nkvh * dh), dtype=dtype, device=self._device, device_id=self._device_id),
+            "attn": Tensor((seq_len, nh, dh), dtype=dtype, device=self._device, device_id=self._device_id),
+            "attn_out": Tensor((seq_len, hs), dtype=dtype, device=self._device, device_id=self._device_id),
+            "x2": Tensor((seq_len, hs), dtype=dtype, device=self._device, device_id=self._device_id),
+            "gate": Tensor((seq_len, di), dtype=dtype, device=self._device, device_id=self._device_id),
+            "up": Tensor((seq_len, di), dtype=dtype, device=self._device, device_id=self._device_id),
+            "mlp": Tensor((seq_len, di), dtype=dtype, device=self._device, device_id=self._device_id),
+            "down": Tensor((seq_len, hs), dtype=dtype, device=self._device, device_id=self._device_id),
+        }
+
+        self._layer_buffers[seq_len] = buf
+        return buf
 
     def _forward(self, token_ids: Sequence[int], start_pos: int) -> Tensor:
         seq_len = len(token_ids)
@@ -287,58 +311,72 @@ class Qwen2:
         voc = int(self._meta.voc)
         scale = 1.0 / math.sqrt(dh)
 
-        idx = self._create_int_tensor(list(token_ids))
+        idx = Tensor.from_ints(list(token_ids), device=self._device, device_id=self._device_id)
         x = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
         Ops.embedding(x, idx, self.in_embed)
 
+        pos_ids = Tensor.from_ints(list(range(start_pos, start_pos + seq_len)), device=self._device, device_id=self._device_id)
+        layer_bufs = self._get_layer_buffers(seq_len)
+
         for layer in range(int(self._meta.nlayer)):
-            x1 = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
+            if layer_bufs is None:
+                x1 = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
+                q = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
+                k = Tensor((seq_len, nkvh * dh), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
+                v = Tensor((seq_len, nkvh * dh), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
+                attn = Tensor((seq_len, nh, dh), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
+                attn_out = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
+                x2 = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
+                gate = Tensor((seq_len, di), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
+                up = Tensor((seq_len, di), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
+                mlp = Tensor((seq_len, di), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
+                down = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
+            else:
+                buf = layer_bufs
+                x1 = buf["x1"]
+                q = buf["q"]
+                k = buf["k"]
+                v = buf["v"]
+                attn = buf["attn"]
+                attn_out = buf["attn_out"]
+                x2 = buf["x2"]
+                gate = buf["gate"]
+                up = buf["up"]
+                mlp = buf["mlp"]
+                down = buf["down"]
             Ops.rms_norm(x1, x, self.attn_norm_w[layer], self._meta.epsilon)
 
-            q = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
-            k = Tensor((seq_len, nkvh * dh), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
-            v = Tensor((seq_len, nkvh * dh), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
-            Ops.linear(q, x1, self.attn_q_w[layer], self.attn_q_b[layer])
-            Ops.linear(k, x1, self.attn_k_w[layer], self.attn_k_b[layer])
-            Ops.linear(v, x1, self.attn_v_w[layer], self.attn_v_b[layer])
+            Ops.qkv(q, k, v, x1, self.attn_q_w[layer], self.attn_q_b[layer], self.attn_k_w[layer], self.attn_k_b[layer], self.attn_v_w[layer], self.attn_v_b[layer])
 
             q = q.view(seq_len, nh, dh)
             k = k.view(seq_len, nkvh, dh)
             v = v.view(seq_len, nkvh, dh)
 
-            pos_ids = self._create_int_tensor(list(range(start_pos, start_pos + seq_len)))
             Ops.rope(q, q, pos_ids, self._meta.theta)
             Ops.rope(k, k, pos_ids, self._meta.theta)
 
             k_cache_slice = self.k_cache[layer].slice(0, start_pos, start_pos + seq_len)
             v_cache_slice = self.v_cache[layer].slice(0, start_pos, start_pos + seq_len)
-            k_cache_slice.load(k.data_ptr())
-            v_cache_slice.load(v.data_ptr())
+            k_cache_slice.load_from_device(k.data_ptr())
+            v_cache_slice.load_from_device(v.data_ptr())
 
             total_len = start_pos + seq_len
             k_view = self.k_cache[layer].slice(0, 0, total_len)
             v_view = self.v_cache[layer].slice(0, 0, total_len)
 
-            attn = Tensor((seq_len, nh, dh), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
             Ops.self_attention(attn, q, k_view, v_view, scale)
 
             attn2 = attn.view(seq_len, hs)
-            attn_out = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
             Ops.linear(attn_out, attn2, self.attn_o_w[layer], None)
             Ops.add(x, x, attn_out)
 
-            x2 = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
             Ops.rms_norm(x2, x, self.mlp_norm_w[layer], self._meta.epsilon)
 
-            gate = Tensor((seq_len, di), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
-            up = Tensor((seq_len, di), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
             Ops.linear(gate, x2, self.mlp_gate_w[layer], None)
             Ops.linear(up, x2, self.mlp_up_w[layer], None)
 
-            mlp = Tensor((seq_len, di), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
             Ops.swiglu(mlp, gate, up)
 
-            down = Tensor((seq_len, hs), dtype=self._meta.dtype, device=self._device, device_id=self._device_id)
             Ops.linear(down, mlp, self.mlp_down_w[layer], None)
             Ops.add(x, x, down)
 

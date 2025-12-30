@@ -2,6 +2,7 @@
 #include "../core/llaisys_core.hpp"
 
 #include <vector>
+#include <cstdint>
 namespace llaisys {
 class Tensor;
 using tensor_t = std::shared_ptr<Tensor>;
@@ -50,6 +51,12 @@ public:
 
     // Load data from host memory
     void load(const void *src);
+
+    // Load data from device memory (D2D for GPU, H2H for CPU)
+    void loadFromDevice(const void *src);
+
+    // Create int64 tensor from host data
+    static tensor_t createIntTensor(const int64_t *data, size_t len, llaisysDeviceType_t device_type, int device = 0);
 
     // Challenging features
     tensor_t contiguous() const;

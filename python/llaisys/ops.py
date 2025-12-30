@@ -55,6 +55,15 @@ class Ops:
             _CURRENT_LIB.llaisysLinear(out.lib_tensor(), inp.lib_tensor(), weight.lib_tensor(), bias.lib_tensor())
 
     @staticmethod
+    def qkv(q: Tensor, k: Tensor, v: Tensor, inp: Tensor, wq: Tensor, bq: Tensor, wk: Tensor, bk: Tensor, wv: Tensor, bv: Tensor):
+        if _USE_TRITON:
+            _CURRENT_LIB.llaisysQKV(q, k, v, inp, wq, bq, wk, bk, wv, bv)
+        else:
+            Ops.linear(q, inp, wq, bq)
+            Ops.linear(k, inp, wk, bk)
+            Ops.linear(v, inp, wv, bv)
+
+    @staticmethod
     def rearrange(out: Tensor, inp: Tensor):
         _CURRENT_LIB.llaisysRearrange(out.lib_tensor(), inp.lib_tensor())
 
