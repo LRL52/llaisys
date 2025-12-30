@@ -3,6 +3,11 @@ set_encodings("utf-8")
 
 add_includedirs("include")
 
+if is_plat("linux") and is_mode("release") then
+    add_cxflags("-O3", "-march=native")
+    add_cflags("-O3", "-march=native")
+end
+
 -- CPU --
 includes("xmake/cpu.lua")
 
