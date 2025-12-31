@@ -104,12 +104,15 @@ if __name__ == "__main__":
     parser.add_argument("--test", action="store_true")
 
     args = parser.parse_args()
+    # args.prompt = "The capital of China is"
 
     top_p, top_k, temperature = args.top_p, args.top_k, args.temperature
     if args.test:
         top_p, top_k, temperature = 1.0, 1, 1.0
 
     tokenizer, model, model_path = load_hf_model(args.model, args.device)
+    # tokenizer = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
+    # model_path = args.model
 
     # Example prompt
     start_time = time.time()
@@ -135,7 +138,11 @@ if __name__ == "__main__":
     print("\n")
     print(f"Time elapsed: {(end_time - start_time):.2f}s\n")
 
+    print(f"Loading model from: {model_path}")
+    sys.stdout.flush()
     model = load_llaisys_model(model_path, args.device)
+    print(f"Model loaded.")
+    sys.stdout.flush()
     start_time = time.time()
     llaisys_tokens, llaisys_output = llaisys_infer(
         args.prompt,
