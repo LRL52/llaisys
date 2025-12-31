@@ -714,7 +714,7 @@ def llaisysROPE(out, inp, pos_ids, theta):
     stride_pos = pos_ids.strides()[0]
     
     # Precompute log2(theta) on host for accuracy and avoid device log.
-    log2_theta = math.log2(theta)
+    # log2_theta = math.log2(theta)
 
     t0 = _profile_begin()
     cfg = _ROPE_CFG
@@ -730,7 +730,7 @@ def llaisysROPE(out, inp, pos_ids, theta):
         stride_oh,
         stride_od,
         stride_pos,
-        log2_theta,
+        theta,
         N_COLS=head_dim,
         BLOCK_SIZE=cfg["BLOCK_SIZE"],
         num_warps=cfg["num_warps"],
