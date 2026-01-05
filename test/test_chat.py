@@ -4,7 +4,8 @@ import os
 import sys
 import threading
 import time
-from typing import List, Dict
+from ctypes import c_int64, c_size_t
+from typing import Dict, List
 
 from transformers import AutoTokenizer, AutoModelForCausalLM, TextIteratorStreamer
 import torch
@@ -145,7 +146,7 @@ def torch_stream_generate(messages, tokenizer, model, max_new_tokens, top_p, top
     return output_text, ttft, tps
 
 
-def llaisys_stream_generate(messages, tokenizer, model, max_new_tokens):
+def _llaisys_forward_stream(messages, tokenizer, model, max_new_tokens):
     prompt = format_prompt(messages, tokenizer)
     input_tokens = tokenizer.encode(prompt)
 
@@ -189,6 +190,71 @@ def llaisys_stream_generate(messages, tokenizer, model, max_new_tokens):
     ttft = first_token_time - start_time
     tps = len(generated) / max(end_time - first_token_time, 1e-9)
     return output_text, ttft, tps
+
+
+def _zebra_stream_generate(messages, tokenizer, model, max_new_tokens):
+    prompt = format_prompt(messages, tokenizer)
+    input_tokens = tokenizer.encode(prompt)
+
+    lib = getattr(llaisys, "LIB_LLAISYS", None)
+    if lib is None:
+        from llaisys import libllaisys as _libllaisys
+        lib = _libllaisys.LIB_LLAISYS
+    max_len = len(input_tokens) + max_new_tokens
+    kvcache = lib.llaisysQwen2KVCacheCreate(model.model, c_size_t(max_len))
+
+    start_time = time.time()
+    ntoken = len(input_tokens)
+    token_ids = (c_int64 * ntoken)(*input_tokens)
+    next_token = lib.llaisysQwen2ModelInfer(
+        model.model, token_ids, c_size_t(ntoken), kvcache, c_size_t(0)
+    )
+    first_token_time = time.time()
+
+    generated = []
+    output_text = ""
+
+    def _emit(tok):
+        nonlocal output_text
+        piece = tokenizer.decode([int(tok)], skip_special_tokens=True)
+        if piece:
+            sys.stdout.write(piece)
+            sys.stdout.flush()
+            output_text += piece
+
+    generated.append(int(next_token))
+    _emit(next_token)
+
+    if int(next_token) == int(model.meta.end_token):
+        end_time = time.time()
+        ttft = first_token_time - start_time
+        tps = len(generated) / max(end_time - first_token_time, 1e-9)
+        lib.llaisysQwen2KVCacheDestroy(kvcache, c_size_t(model.meta.nlayer))
+        return output_text, ttft, tps
+
+    past_len = len(input_tokens)
+    for _ in range(max_new_tokens - 1):
+        token_ids = (c_int64 * 1)(int(next_token))
+        next_token = lib.llaisysQwen2ModelInfer(
+            model.model, token_ids, c_size_t(1), kvcache, c_size_t(past_len)
+        )
+        past_len += 1
+        generated.append(int(next_token))
+        _emit(next_token)
+        if int(next_token) == int(model.meta.end_token):
+            break
+
+    end_time = time.time()
+    ttft = first_token_time - start_time
+    tps = len(generated) / max(end_time - first_token_time, 1e-9)
+    lib.llaisysQwen2KVCacheDestroy(kvcache, c_size_t(model.meta.nlayer))
+    return output_text, ttft, tps
+
+
+def llaisys_stream_generate(messages, tokenizer, model, max_new_tokens):
+    if hasattr(model, "_forward") and hasattr(model, "_argmax"):
+        return _llaisys_forward_stream(messages, tokenizer, model, max_new_tokens)
+    return _zebra_stream_generate(messages, tokenizer, model, max_new_tokens)
 
 
 def main():
